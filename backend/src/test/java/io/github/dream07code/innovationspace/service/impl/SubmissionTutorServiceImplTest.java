@@ -9,8 +9,8 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import io.github.dream07code.innovationspace.scoring.ScoringProperties;
-import io.github.dream07code.innovationspace.scoring.SubmissionTutorAi;
+import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import io.github.dream07code.innovationspace.ai.scoring.SubmissionTutorAi;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
 import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;

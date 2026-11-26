@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.storage;
 
+
+import io.github.dream07code.innovationspace.config.properties.LocalReportImageProperties;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.Files;

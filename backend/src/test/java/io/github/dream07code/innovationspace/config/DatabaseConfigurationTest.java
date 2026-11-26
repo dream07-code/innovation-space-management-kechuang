@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.config;
 
+
+import io.github.dream07code.innovationspace.config.properties.DatabaseCredentialsProperties;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;

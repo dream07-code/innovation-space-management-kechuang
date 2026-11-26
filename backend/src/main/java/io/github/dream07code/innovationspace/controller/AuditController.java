@@ -1,8 +1,9 @@
 package io.github.dream07code.innovationspace.controller;
+
+import io.github.dream07code.innovationspace.service.support.MemberScopePolicy;
 import io.github.dream07code.innovationspace.service.MemberService;
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
-import io.github.dream07code.innovationspace.member.*;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.web.bind.annotation.*;

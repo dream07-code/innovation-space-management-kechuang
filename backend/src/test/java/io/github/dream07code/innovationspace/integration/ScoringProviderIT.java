@@ -1,8 +1,17 @@
 package io.github.dream07code.innovationspace.integration;
 
+
+
+
+
+
+import io.github.dream07code.innovationspace.ai.scoring.OpenAiCompatibleReportScoringProvider;
+import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import io.github.dream07code.innovationspace.ai.scoring.ScoringRubric;
+import io.github.dream07code.innovationspace.ai.scoring.ScoringInput;
+import io.github.dream07code.innovationspace.ai.scoring.ProviderScore;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
 import io.github.dream07code.innovationspace.service.impl.PointLedgerServiceImpl;
-import io.github.dream07code.innovationspace.scoring.*;
 import io.github.dream07code.testsupport.MysqlTestSupport;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;

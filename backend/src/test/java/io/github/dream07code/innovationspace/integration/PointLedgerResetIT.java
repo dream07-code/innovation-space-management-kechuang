@@ -2,7 +2,7 @@ package io.github.dream07code.innovationspace.integration;
 
 import com.zaxxer.hikari.HikariConfig;
 import com.zaxxer.hikari.HikariDataSource;
-import io.github.dream07code.innovationspace.membership.InactivityPolicy;
+import io.github.dream07code.innovationspace.service.support.InactivityPolicy;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
 import io.github.dream07code.innovationspace.service.impl.PointLedgerServiceImpl;
 import io.github.dream07code.testsupport.MysqlTestSupport;

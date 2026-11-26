@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.security;
 
+
+import io.github.dream07code.innovationspace.config.properties.RateLimitProperties;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import java.time.Clock;

@@ -1,5 +1,5 @@
 package io.github.dream07code.innovationspace.controller;
-import io.github.dream07code.innovationspace.report.ReportType;
+import io.github.dream07code.innovationspace.enums.ReportType;
 import io.github.dream07code.innovationspace.service.ReportService;
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;

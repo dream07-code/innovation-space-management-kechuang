@@ -1,6 +1,8 @@
 package io.github.dream07code.innovationspace.storage;
 
-import io.github.dream07code.innovationspace.report.ReportImageCompressor;
+
+import io.github.dream07code.innovationspace.config.properties.LocalReportImageProperties;
+import io.github.dream07code.innovationspace.storage.ReportImageCompressor;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;

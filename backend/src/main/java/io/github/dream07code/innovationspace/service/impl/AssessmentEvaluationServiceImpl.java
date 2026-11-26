@@ -1,7 +1,7 @@
 package io.github.dream07code.innovationspace.service.impl;
 
-import io.github.dream07code.innovationspace.assessment.OjJudgeResult;
-import io.github.dream07code.innovationspace.assessment.OjVerdict;
+import io.github.dream07code.innovationspace.judge.OjJudgeResult;
+import io.github.dream07code.innovationspace.judge.OjVerdict;
 import io.github.dream07code.innovationspace.service.AssessmentEvaluationService;
 import java.sql.Timestamp;
 import java.time.Clock;

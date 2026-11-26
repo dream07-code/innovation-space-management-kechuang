@@ -1,9 +1,12 @@
 package io.github.dream07code.innovationspace.service.impl;
+
+
+import io.github.dream07code.innovationspace.dto.DashboardRange;
+import io.github.dream07code.innovationspace.service.support.DashboardQuerySupport;
 import io.github.dream07code.innovationspace.service.DashboardLeaderService;
-import io.github.dream07code.innovationspace.dashboard.*;
 
 
-import static io.github.dream07code.innovationspace.dashboard.DashboardQuerySupport.*;
+import static io.github.dream07code.innovationspace.service.support.DashboardQuerySupport.*;
 
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;

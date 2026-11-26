@@ -1,7 +1,16 @@
 package io.github.dream07code.innovationspace.service.impl;
+
+
+
+
+
+import io.github.dream07code.innovationspace.service.support.AssessmentStatePolicy;
+import io.github.dream07code.innovationspace.judge.FunctionHarness;
+import io.github.dream07code.innovationspace.judge.OjVerdict;
+import io.github.dream07code.innovationspace.enums.ProblemStatus;
+import io.github.dream07code.innovationspace.judge.OjJudgeResult;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
-import io.github.dream07code.innovationspace.assessment.*;
-import io.github.dream07code.innovationspace.assessment.service.AssessmentJudgeWorker;
+import io.github.dream07code.innovationspace.judge.AssessmentJudgeWorker;
 
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
@@ -70,7 +79,7 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
     validate(request);
     validateTestCaseField(request.get("assessmentTestCases"), true);
     validateTestCaseField(request.get("practiceTestCases"), false);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessment-problems",
@@ -98,7 +107,7 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
       Map<String, Object> request, SessionPrincipal actor, String key) {
     requireManage(actor);
     String requestJson = json.writeValueAsString(request);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessment-problems/import",
@@ -505,7 +514,7 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
       long id, Map<String, Object> request, SessionPrincipal actor, String key) {
     if (request == null || request.size() != 1 || !request.containsKey("version")) throw bad();
     long version = version(request.get("version"));
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessment-problems/" + id + "/retire",
@@ -539,7 +548,7 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
       long id, Map<String, Object> request, SessionPrincipal actor, String key) {
     if (request == null || request.size() != 1 || !request.containsKey("version")) throw bad();
     long version = version(request.get("version"));
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessment-problems/" + id + "/delete",

@@ -5,6 +5,9 @@ import io.github.dream07code.testsupport.OwnedDataSourceConfiguration;
 import io.github.dream07code.innovationspace.security.SessionService;
 import io.github.dream07code.innovationspace.security.PasswordService;
 import io.github.dream07code.innovationspace.security.IdempotencyService;
+import io.github.dream07code.innovationspace.security.IdempotentResponse;
+import io.github.dream07code.innovationspace.common.api.ApiResponse;
+import java.util.Map;
 import org.junit.jupiter.api.*;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -55,10 +58,10 @@ class AuthenticationPersistenceIT {
         var actor=sessions.authenticateAccess(sessions.issue(1).accessToken());
         String key="11111111-1111-4111-8111-111111111111";
         var calls=new java.util.concurrent.atomic.AtomicInteger();
-        var one=idempotency.execute(actor,"POST","/members",key,"{\"a\":1}",()->{calls.incrementAndGet();return new IdempotencyService.StoredResponse(201,"{\"id\":\"9\"}");});
-        var two=idempotency.execute(actor,"POST","/members",key,"{\"a\":1}",()->{fail("must replay");return null;});
+        var one=idempotency.execute(actor,"POST","/members",key,Map.of("a",1),()->{calls.incrementAndGet();return new IdempotentResponse<>(201,ApiResponse.success(Map.of("id","9")));});
+        var two=idempotency.<Map<String,String>>execute(actor,"POST","/members",key,Map.of("a",1),()->{fail("must replay");return null;});
         assertEquals(one,two);assertEquals(1,calls.get());
-        assertThrows(RuntimeException.class,()->idempotency.execute(actor,"POST","/members",key,"{\"a\":2}",()->one));
+        assertThrows(RuntimeException.class,()->idempotency.execute(actor,"POST","/members",key,Map.of("a",2),()->one));
     }
     @Test void racingRefreshIsSingleWinnerAndReplayStillRevokesTheWinner() throws Exception {
         var first=sessions.issue(1);

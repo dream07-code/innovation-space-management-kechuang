@@ -1,20 +1,32 @@
 package io.github.dream07code.innovationspace.service.impl;
+
+
+
+
+
+
+
+import io.github.dream07code.innovationspace.service.support.ReportImagePolicy;
+import io.github.dream07code.innovationspace.config.properties.ReportProperties;
+import io.github.dream07code.innovationspace.service.support.ReportScopePolicy;
+import io.github.dream07code.innovationspace.enums.ReportType;
+import io.github.dream07code.innovationspace.enums.ScoreStatus;
+import io.github.dream07code.innovationspace.service.support.ReportPeriodPolicy;
+import io.github.dream07code.innovationspace.enums.ReportStatus;
 import io.github.dream07code.innovationspace.service.ReportImageService;
 import io.github.dream07code.innovationspace.service.ReportService;
-import io.github.dream07code.innovationspace.report.*;
-import io.github.dream07code.innovationspace.scoring.ScoringRubric;
-import io.github.dream07code.innovationspace.points.*;
+import io.github.dream07code.innovationspace.ai.scoring.ScoringRubric;
 
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
-import io.github.dream07code.innovationspace.points.PointsPolicyProperties;
+import io.github.dream07code.innovationspace.config.properties.PointsPolicyProperties;
 import io.github.dream07code.innovationspace.security.IdempotencyService;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
-import io.github.dream07code.innovationspace.storage.LocalReportImageProperties;
-import io.github.dream07code.innovationspace.storage.ReportImageStorageProperties;
+import io.github.dream07code.innovationspace.config.properties.LocalReportImageProperties;
+import io.github.dream07code.innovationspace.config.properties.ReportImageStorageProperties;
 import java.net.URI;
 import java.sql.Timestamp;
 import java.time.Clock;
@@ -106,7 +118,7 @@ public class ReportServiceImpl implements ReportService {
     if (type == ReportType.WEEKLY
         && (!week.start().toString().equals(request.get("weekStart")))) throw bad();
     String path = "/api/v1/" + (type == ReportType.DAILY ? "daily-reports" : "weekly-reports");
-    return idem.execute(
+    return idem.executeLegacy(
         principal,
         "POST",
         path,
@@ -236,7 +248,7 @@ public class ReportServiceImpl implements ReportService {
 
   public IdempotencyService.StoredResponse submit(
       long id, long version, SessionPrincipal principal, String key) {
-    return idem.execute(
+    return idem.executeLegacy(
         principal,
         "POST",
         "/api/v1/" + reportPath(id) + "/" + id + "/submit",

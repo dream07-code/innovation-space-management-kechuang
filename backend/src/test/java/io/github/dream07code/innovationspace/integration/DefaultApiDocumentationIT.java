@@ -1,6 +1,11 @@
 package io.github.dream07code.innovationspace.integration;
 
-import io.github.dream07code.testsupport.*;
+
+
+
+import io.github.dream07code.testsupport.OwnedDataSourceConfiguration;
+import io.github.dream07code.testsupport.MysqlTestSupport;
+import io.github.dream07code.testsupport.DocumentationTestSupport;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;

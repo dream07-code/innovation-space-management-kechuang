@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.storage;
 
+
+import io.github.dream07code.innovationspace.config.properties.ReportImageStorageProperties;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import java.net.URI;

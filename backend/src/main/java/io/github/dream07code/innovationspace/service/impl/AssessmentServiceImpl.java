@@ -1,6 +1,11 @@
 package io.github.dream07code.innovationspace.service.impl;
+
+
+
+import io.github.dream07code.innovationspace.service.support.AssessmentStatePolicy;
+import io.github.dream07code.innovationspace.enums.AssessmentStatus;
+import io.github.dream07code.innovationspace.service.support.QuizReviewPolicy;
 import io.github.dream07code.innovationspace.service.AssessmentService;
-import io.github.dream07code.innovationspace.assessment.*;
 
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
@@ -63,7 +68,7 @@ public class AssessmentServiceImpl implements AssessmentService {
       Map<String, Object> request, SessionPrincipal actor, String key) {
     long directionId = validateCreate(request);
     requireManageDirection(actor, directionId);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessments",
@@ -202,7 +207,7 @@ public class AssessmentServiceImpl implements AssessmentService {
     AssessmentStatus target =
         "publish".equals(action) ? AssessmentStatus.PUBLISHED : AssessmentStatus.CLOSED;
     String path = "/api/v1/assessments/" + id + "/" + action;
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         path,
@@ -273,7 +278,7 @@ public class AssessmentServiceImpl implements AssessmentService {
       long id, Map<String, Object> request, SessionPrincipal actor, String key) {
     if (request == null || request.size() != 1 || !request.containsKey("version")) throw bad();
     long version = version(request.get("version"));
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessments/" + id + "/publish-results",

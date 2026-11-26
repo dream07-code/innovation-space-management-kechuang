@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.config;
 
+
+import io.github.dream07code.innovationspace.config.properties.MigrationProperties;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.anyString;

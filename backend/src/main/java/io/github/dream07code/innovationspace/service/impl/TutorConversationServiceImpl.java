@@ -66,7 +66,7 @@ public class TutorConversationServiceImpl implements TutorConversationService {
     if (title == null) title = problemTitle == null || problemTitle.isBlank() ? "新对话" : problemTitle;
     String conversationTitle = title;
 
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/tutor/conversations",
@@ -133,7 +133,7 @@ public class TutorConversationServiceImpl implements TutorConversationService {
   public IdempotencyService.StoredResponse delete(
       long conversationId, SessionPrincipal actor, String key) {
     requireMember(actor);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/tutor/conversations/" + conversationId + "/delete",

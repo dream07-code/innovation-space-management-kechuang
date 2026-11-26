@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.config;
 
+
+import io.github.dream07code.innovationspace.config.properties.MigrationProperties;
 import javax.sql.DataSource;
 import org.springframework.boot.health.contributor.Health;
 import org.springframework.boot.health.contributor.HealthIndicator;

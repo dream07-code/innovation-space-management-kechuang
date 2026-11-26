@@ -2,9 +2,9 @@ package io.github.dream07code.innovationspace.service.impl;
 
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import io.github.dream07code.innovationspace.scoring.ScoringProperties;
-import io.github.dream07code.innovationspace.scoring.TutorChatAi;
-import io.github.dream07code.innovationspace.scoring.TutorChatRubric;
+import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import io.github.dream07code.innovationspace.ai.scoring.TutorChatAi;
+import io.github.dream07code.innovationspace.ai.scoring.TutorChatRubric;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
 import io.github.dream07code.innovationspace.service.TutorChatService;

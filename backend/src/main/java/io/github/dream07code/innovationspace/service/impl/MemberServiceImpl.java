@@ -1,15 +1,26 @@
 package io.github.dream07code.innovationspace.service.impl;
+
+
+
+
+
+
+
+import io.github.dream07code.innovationspace.service.support.MemberScopePolicy;
+import io.github.dream07code.innovationspace.security.SessionService;
+import io.github.dream07code.innovationspace.security.SessionPrincipal;
+import io.github.dream07code.innovationspace.security.PasswordService;
+import io.github.dream07code.innovationspace.security.IdempotencyService;
+import io.github.dream07code.innovationspace.common.api.ErrorCode;
+import io.github.dream07code.innovationspace.common.api.ApiResponse;
 import io.github.dream07code.innovationspace.mapper.MemberMapper;
 import io.github.dream07code.innovationspace.service.MemberService;
-import io.github.dream07code.innovationspace.member.*;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
 
 
-import io.github.dream07code.innovationspace.common.api.*;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import io.github.dream07code.innovationspace.membership.InactivityPolicy;
+import io.github.dream07code.innovationspace.service.support.InactivityPolicy;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
-import io.github.dream07code.innovationspace.security.*;
 import java.sql.Timestamp;
 import java.time.*;
 import java.util.*;
@@ -155,7 +166,7 @@ public class MemberServiceImpl implements MemberService {
     MemberScopePolicy.direction(actor, direction);
     ensureDirection(direction);
     if (initial.isBlank()) throw new ApiException(503, ErrorCode.SERVICE_UNAVAILABLE);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/members",
@@ -349,7 +360,7 @@ public class MemberServiceImpl implements MemberService {
       String path,
       java.util.function.Supplier<Map<String, Object>> operation) {
     MemberScopePolicy.admin(actor);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         path,

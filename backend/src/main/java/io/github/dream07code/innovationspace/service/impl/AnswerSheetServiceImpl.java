@@ -1,6 +1,6 @@
 package io.github.dream07code.innovationspace.service.impl;
 
-import io.github.dream07code.innovationspace.assessment.QuizGrader;
+import io.github.dream07code.innovationspace.service.support.QuizGrader;
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
@@ -112,7 +112,7 @@ public class AnswerSheetServiceImpl implements AnswerSheetService {
       long assessmentId, SessionPrincipal actor, String key) {
     requireReadable(assessmentId, actor);
     long memberId = requireMember(actor);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessments/" + assessmentId + "/answer-sheet/submit",

@@ -1,7 +1,6 @@
 package io.github.dream07code.innovationspace.service.impl;
 import io.github.dream07code.innovationspace.service.AssessmentEvaluationService;
 import io.github.dream07code.innovationspace.service.AssessmentReviewService;
-import io.github.dream07code.innovationspace.assessment.*;
 
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
@@ -59,7 +58,7 @@ public class AssessmentReviewServiceImpl implements AssessmentReviewService {
     String comment = (String) request.get("comment");
     requireVisible(submissionId, actor);
     var result =
-        idem.execute(
+        idem.executeLegacy(
             actor,
             "POST",
             "/api/v1/assessment-submissions/" + submissionId + "/reviews",

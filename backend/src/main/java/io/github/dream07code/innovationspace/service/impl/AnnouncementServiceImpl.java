@@ -53,7 +53,7 @@ public class AnnouncementServiceImpl implements AnnouncementService {
     String content = text(request, "content", MAX_CONTENT);
     Long directionId = parseOptionalDirection(request.get("directionId"));
     requirePublishRole(actor, directionId);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/announcements",
@@ -118,7 +118,7 @@ public class AnnouncementServiceImpl implements AnnouncementService {
 
   @Override
   public IdempotencyService.StoredResponse withdraw(long id, SessionPrincipal actor, String key) {
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/announcements/" + id + "/withdraw",

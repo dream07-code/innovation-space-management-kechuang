@@ -2,12 +2,12 @@ package io.github.dream07code.innovationspace.service.impl;
 
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import io.github.dream07code.innovationspace.report.ReportImageCompressor;
+import io.github.dream07code.innovationspace.storage.ReportImageCompressor;
 import io.github.dream07code.innovationspace.security.RateLimitService;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.ReportImageService;
 import io.github.dream07code.innovationspace.storage.ReportImageStorage;
-import io.github.dream07code.innovationspace.storage.ReportImageStorageProperties;
+import io.github.dream07code.innovationspace.config.properties.ReportImageStorageProperties;
 import java.time.Clock;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;

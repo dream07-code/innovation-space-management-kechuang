@@ -1,6 +1,9 @@
 package io.github.dream07code.innovationspace.service.impl;
+
+
+import io.github.dream07code.innovationspace.service.support.InactivityPolicy;
+import io.github.dream07code.innovationspace.config.properties.MembershipRemovalProperties;
 import io.github.dream07code.innovationspace.service.MembershipRemovalService;
-import io.github.dream07code.innovationspace.membership.*;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
 
 

@@ -1,6 +1,15 @@
 package io.github.dream07code.innovationspace.integration;
 
-import io.github.dream07code.testsupport.*;
+
+
+
+
+
+import io.github.dream07code.testsupport.WebProbeConfiguration;
+import io.github.dream07code.testsupport.OwnedDataSourceConfiguration;
+import io.github.dream07code.testsupport.MysqlTestSupport;
+import io.github.dream07code.testsupport.HttpTestSupport;
+import io.github.dream07code.testsupport.ContractAssertions;
 import io.github.dream07code.innovationspace.security.PasswordService;
 import java.net.URI;
 import java.net.http.*;

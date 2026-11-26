@@ -1,7 +1,6 @@
 package io.github.dream07code.innovationspace.service.impl;
 import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;
-import io.github.dream07code.innovationspace.assessment.*;
-import io.github.dream07code.innovationspace.assessment.service.AssessmentJudgeWorker;
+import io.github.dream07code.innovationspace.judge.AssessmentJudgeWorker;
 
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
@@ -59,7 +58,7 @@ public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionServ
     long problemId = validate(request, assessmentId, actor);
     long[] created = new long[1];
     var result =
-        idem.execute(
+        idem.executeLegacy(
             actor,
             "POST",
             "/api/v1/assessments/" + assessmentId + "/submissions",

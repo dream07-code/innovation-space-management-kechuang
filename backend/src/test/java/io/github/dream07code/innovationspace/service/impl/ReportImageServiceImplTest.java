@@ -5,11 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import io.github.dream07code.innovationspace.security.RateLimitProperties;
+import io.github.dream07code.innovationspace.config.properties.RateLimitProperties;
 import io.github.dream07code.innovationspace.security.RateLimitService;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.storage.ReportImageStorage;
-import io.github.dream07code.innovationspace.storage.ReportImageStorageProperties;
+import io.github.dream07code.innovationspace.config.properties.ReportImageStorageProperties;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;

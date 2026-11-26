@@ -1,10 +1,10 @@
 package io.github.dream07code.innovationspace.integration;
 
 import com.sun.net.httpserver.HttpServer;
-import io.github.dream07code.innovationspace.assessment.OjSubmission;
-import io.github.dream07code.innovationspace.assessment.OjVerdict;
-import io.github.dream07code.innovationspace.assessment.adapter.judge0.Judge0OjAdapter;
-import io.github.dream07code.innovationspace.assessment.adapter.judge0.Judge0OjProperties;
+import io.github.dream07code.innovationspace.judge.OjSubmission;
+import io.github.dream07code.innovationspace.judge.OjVerdict;
+import io.github.dream07code.innovationspace.judge.adapter.judge0.Judge0OjAdapter;
+import io.github.dream07code.innovationspace.judge.adapter.judge0.Judge0OjProperties;
 import java.io.IOException;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;

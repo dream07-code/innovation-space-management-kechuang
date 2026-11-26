@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.storage;
 
+
+import io.github.dream07code.innovationspace.config.properties.LocalReportImageProperties;
 import static org.junit.jupiter.api.Assertions.*;
 
 import java.io.IOException;

@@ -1,5 +1,9 @@
 package io.github.dream07code.innovationspace.storage;
 
+
+
+import io.github.dream07code.innovationspace.config.properties.ReportImageStorageProperties;
+import io.github.dream07code.innovationspace.config.properties.LocalReportImageProperties;
 import java.time.Duration;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.context.annotation.Bean;

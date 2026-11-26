@@ -1,5 +1,10 @@
 package io.github.dream07code.innovationspace.integration;
-import io.github.dream07code.testsupport.*;
+
+
+
+import io.github.dream07code.testsupport.OwnedDataSourceConfiguration;
+import io.github.dream07code.testsupport.MysqlTestSupport;
+import io.github.dream07code.testsupport.HttpTestSupport;
 import io.swagger.v3.core.util.Yaml;
 import io.swagger.v3.oas.models.OpenAPI;
 import org.junit.jupiter.api.Test;

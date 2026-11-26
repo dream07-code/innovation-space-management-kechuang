@@ -1,10 +1,23 @@
 package io.github.dream07code.innovationspace.integration;
 
+
+
+
+
+
+
+
+import io.github.dream07code.innovationspace.ai.scoring.OpenAiCompatibleReportScoringProvider;
+import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import io.github.dream07code.innovationspace.ai.scoring.ScoringProviderRegistry;
+import io.github.dream07code.innovationspace.ai.scoring.ScoringWorker;
+import io.github.dream07code.innovationspace.ai.scoring.MockReportScoringProvider;
+import io.github.dream07code.innovationspace.ai.scoring.ScoringInput;
+import io.github.dream07code.innovationspace.ai.scoring.ProviderScore;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
 import io.github.dream07code.innovationspace.service.ReportService;
-import io.github.dream07code.innovationspace.report.ReportType;
-import io.github.dream07code.innovationspace.scoring.*;
+import io.github.dream07code.innovationspace.enums.ReportType;
 import io.github.dream07code.innovationspace.security.PasswordService;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.testsupport.MysqlTestSupport;
@@ -12,8 +25,8 @@ import io.github.dream07code.testsupport.OwnedDataSourceConfiguration;
 import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
-import io.github.dream07code.innovationspace.membership.InactivityPolicy;
-import io.github.dream07code.innovationspace.points.PointsPolicyProperties;
+import io.github.dream07code.innovationspace.service.support.InactivityPolicy;
+import io.github.dream07code.innovationspace.config.properties.PointsPolicyProperties;
 import java.time.Clock;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;

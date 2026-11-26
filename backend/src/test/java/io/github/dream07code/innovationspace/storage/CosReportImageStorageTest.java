@@ -1,5 +1,7 @@
 package io.github.dream07code.innovationspace.storage;
 
+
+import io.github.dream07code.innovationspace.config.properties.ReportImageStorageProperties;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import org.junit.jupiter.api.DisplayName;

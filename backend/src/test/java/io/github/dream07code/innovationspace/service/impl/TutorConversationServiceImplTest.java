@@ -64,7 +64,7 @@ class TutorConversationServiceImplTest {
         .thenReturn(CONVERSATION_ID);
     when(repository.findConversation(CONVERSATION_ID))
         .thenReturn(Optional.of(summary(CONVERSATION_ID, MEMBER_ID)));
-    when(idem.execute(any(), anyString(), anyString(), anyString(), anyString(), any()))
+    when(idem.executeLegacy(any(), anyString(), anyString(), anyString(), anyString(), any()))
         .thenAnswer(invocation -> ((Supplier<?>) invocation.getArgument(5)).get());
 
     service =

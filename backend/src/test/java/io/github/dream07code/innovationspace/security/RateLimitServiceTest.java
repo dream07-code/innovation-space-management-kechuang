@@ -1,4 +1,6 @@
 package io.github.dream07code.innovationspace.security;
+
+import io.github.dream07code.innovationspace.config.properties.RateLimitProperties;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 class RateLimitServiceTest {
@@ -10,7 +12,7 @@ class RateLimitServiceTest {
         assertThrows(java.lang.reflect.InvocationTargetException.class,()->allow.invoke(service,"synthetic-key"));
     }
     @Test void operatorCanConfigureLimitAndWindow() throws Exception {
-        var properties=Class.forName("io.github.dream07code.innovationspace.security.RateLimitProperties");
+        var properties=Class.forName("io.github.dream07code.innovationspace.config.properties.RateLimitProperties");
         var config=properties.getConstructor().newInstance();properties.getMethod("setRequests",int.class).invoke(config,2);
         var type=Class.forName("io.github.dream07code.innovationspace.security.RateLimitService");
         var service=type.getConstructor(java.time.Clock.class,properties).newInstance(java.time.Clock.fixed(java.time.Instant.EPOCH,java.time.ZoneOffset.UTC),config);

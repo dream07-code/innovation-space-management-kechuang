@@ -54,7 +54,7 @@ public class QuizQuestionServiceImpl implements QuizQuestionService {
       Map<String, Object> request, SessionPrincipal actor, String key) {
     requireStaff(actor);
     Validated validated = validate(request, null);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/quiz-questions",
@@ -170,7 +170,7 @@ public class QuizQuestionServiceImpl implements QuizQuestionService {
   public IdempotencyService.StoredResponse retire(
       long id, Map<String, Object> request, SessionPrincipal actor, String key) {
     requireStaff(actor);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/quiz-questions/" + id + "/retire",

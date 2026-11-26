@@ -1,13 +1,15 @@
 package io.github.dream07code.innovationspace.security;
 
+
+import io.github.dream07code.innovationspace.config.properties.RateLimitProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
 @Configuration(proxyBeanMethods = false)
 @org.springframework.boot.context.properties.EnableConfigurationProperties({
     RateLimitProperties.class,
-    io.github.dream07code.innovationspace.report.ReportProperties.class,
-    io.github.dream07code.innovationspace.points.PointsPolicyProperties.class})
+    io.github.dream07code.innovationspace.config.properties.ReportProperties.class,
+    io.github.dream07code.innovationspace.config.properties.PointsPolicyProperties.class})
 public class PasswordConfiguration {
   @Bean
   public PasswordService passwordService() {

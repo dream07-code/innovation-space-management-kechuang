@@ -1,6 +1,16 @@
 package io.github.dream07code.innovationspace.integration;
-import io.github.dream07code.testsupport.*;
-import io.github.dream07code.innovationspace.security.*;
+
+
+
+
+
+
+import io.github.dream07code.innovationspace.security.SessionService;
+import io.github.dream07code.innovationspace.security.PasswordService;
+import io.github.dream07code.testsupport.OwnedDataSourceConfiguration;
+import io.github.dream07code.testsupport.MysqlTestSupport;
+import io.github.dream07code.testsupport.HttpTestSupport;
+import io.github.dream07code.testsupport.ContractAssertions;
 import java.net.URI;
 import java.net.http.*;
 import org.junit.jupiter.api.*;

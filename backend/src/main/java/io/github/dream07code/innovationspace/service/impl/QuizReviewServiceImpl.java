@@ -1,6 +1,6 @@
 package io.github.dream07code.innovationspace.service.impl;
 
-import io.github.dream07code.innovationspace.assessment.QuizReviewPolicy;
+import io.github.dream07code.innovationspace.service.support.QuizReviewPolicy;
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
@@ -196,7 +196,7 @@ public class QuizReviewServiceImpl implements QuizReviewService {
       long assessmentId, Map<String, Object> request, SessionPrincipal actor, String key) {
     requireManage(assessmentId, actor);
     validateBatch(request);
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessments/" + assessmentId + "/quiz-review/scores",
@@ -281,7 +281,7 @@ public class QuizReviewServiceImpl implements QuizReviewService {
     requireManage(assessmentId, actor);
     if (request == null || request.size() != 1 || !request.containsKey("version")) throw bad();
     long version = longField(request, "version");
-    return idem.execute(
+    return idem.executeLegacy(
         actor,
         "POST",
         "/api/v1/assessments/" + assessmentId + "/quiz-review/scores/" + sheetId + "/" + position

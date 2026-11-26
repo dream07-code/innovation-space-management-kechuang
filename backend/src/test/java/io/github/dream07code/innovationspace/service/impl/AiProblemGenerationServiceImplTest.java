@@ -14,12 +14,12 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-import io.github.dream07code.innovationspace.assessment.OjJudgeResult;
-import io.github.dream07code.innovationspace.assessment.OjVerdict;
-import io.github.dream07code.innovationspace.assessment.adapter.OjAdapter;
+import io.github.dream07code.innovationspace.judge.OjJudgeResult;
+import io.github.dream07code.innovationspace.judge.OjVerdict;
+import io.github.dream07code.innovationspace.judge.adapter.OjAdapter;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import io.github.dream07code.innovationspace.problemgen.ProblemDraft;
-import io.github.dream07code.innovationspace.problemgen.ProblemGenerator;
+import io.github.dream07code.innovationspace.ai.problemgen.ProblemDraft;
+import io.github.dream07code.innovationspace.ai.problemgen.ProblemGenerator;
 import io.github.dream07code.innovationspace.security.RateLimitService;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
@@ -73,7 +73,7 @@ class AiProblemGenerationServiceImplTest {
             adapter,
             problems,
             rateLimit,
-            new io.github.dream07code.innovationspace.problemgen.AiProblemCancellationRegistry(),
+            new io.github.dream07code.innovationspace.ai.problemgen.AiProblemCancellationRegistry(),
             Clock.fixed(Instant.parse("2026-11-16T00:00:00Z"), ZoneOffset.UTC),
             manager);
   }
