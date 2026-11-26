@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.MappingProbeMapper">
+
+    <select id="selectSummary" resultType="io.github.dream07code.innovationspace.mapper.MappingProbeMapper$Summary">
+        SELECT a.id            AS id,
+               a.title         AS title,
+               a.status        AS status,
+               a.start_at      AS startAt,
+               d.name          AS directionName
+        FROM assessment a
+                 JOIN direction d ON d.id = a.direction_id
+        WHERE a.id = #{id}
+    </select>
+</mapper>

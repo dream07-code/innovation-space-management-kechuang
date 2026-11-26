@@ -113,6 +113,10 @@ app:
     worker-scheduling-enabled: ${AI_WORKER_SCHEDULING_ENABLED:true}
 
 mybatis-plus:
+  # 复杂 SQL 统一放 XML，按接口名对应文件名
+  mapper-locations: classpath*:mapper/*.xml
   configuration:
     call-setters-on-nulls: true
     local-cache-scope: STATEMENT
+    # 查询结果可以直接映射到 record（VO/投影类），列用 AS camelCase 别名即可
+    arg-name-based-constructor-auto-mapping: true
