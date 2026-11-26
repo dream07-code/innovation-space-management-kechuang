@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -56,6 +57,9 @@ public class IdempotencyService {
     /**
      * 执行一个带幂等键的命令。{@code operation} 在本方法开启的事务里运行，不需要再自己加事务。
      *
+     * <p>首次执行返回 operation 构造的响应；重放时把库里的 JSON 还原成 {@code ApiResponse}
+     * （data 是读回的 {@link JsonNode}），序列化结果与第一次完全一致。
+     *
      * @param request 请求对象，只用来算摘要：同一个键但请求体不同，视为幂等冲突
      */
     public <T> IdempotentResponse<T> execute(
@@ -65,44 +69,10 @@ public class IdempotencyService {
             String key,
             Object request,
             Supplier<IdempotentResponse<T>> operation) {
-        Outcome outcome = run(actor, method, path, key, json.writeValueAsString(request), () -> {
-            IdempotentResponse<T> result = operation.get();
-            return new Outcome(result.status(), json.writeValueAsString(result.body()));
-        });
-        // 首次执行和重放走同一条路：都从存下来的 JSON 读回，保证两次响应字节级一致。
-        @SuppressWarnings("unchecked")
-        ApiResponse<T> body = (ApiResponse<T>) (Object) json.readTree(outcome.bodyJson());
-        return new IdempotentResponse<>(outcome.status(), body);
-    }
-
-    /** 旧式入口：请求体和响应都是已经序列化好的 JSON 字符串。 */
-    public StoredResponse executeLegacy(
-            SessionPrincipal actor,
-            String method,
-            String path,
-            String key,
-            String requestJson,
-            Supplier<StoredResponse> operation) {
-        Outcome outcome = run(actor, method, path, key, requestJson, () -> {
-            StoredResponse result = operation.get();
-            return new Outcome(result.status(), result.body());
-        });
-        return new StoredResponse(outcome.status(), outcome.bodyJson());
-    }
-
-    private record Outcome(int status, String bodyJson) {}
-
-    private Outcome run(
-            SessionPrincipal actor,
-            String method,
-            String path,
-            String key,
-            String requestJson,
-            Supplier<Outcome> operation) {
         if (key == null || !UUID.fromString(key).toString().equalsIgnoreCase(key)) {
             throw new ApiException(400, ErrorCode.INVALID_REQUEST);
         }
-        String digest = RequestDigest.digest(requestJson);
+        String digest = RequestDigest.digest(json.writeValueAsString(request));
         try {
             return tx.execute(status -> {
                 // 顺手把账号状态再核一遍：被禁用或已改密的会话即使在幂等窗口内也不能继续写。
@@ -127,7 +97,7 @@ public class IdempotencyService {
                     }
                     jdbc.update("DELETE FROM api_idempotency WHERE id=?", row.get("id"));
                 }
-                Outcome result = operation.get();
+                IdempotentResponse<T> result = operation.get();
                 Instant now = clock.instant();
                 jdbc.update(
                         "INSERT INTO"
@@ -139,7 +109,7 @@ public class IdempotencyService {
                         key,
                         digest,
                         result.status(),
-                        result.bodyJson(),
+                        json.writeValueAsString(result.body()),
                         Timestamp.from(now),
                         Timestamp.from(now.plusSeconds(RETENTION_SECONDS)));
                 return result;
@@ -152,8 +122,90 @@ public class IdempotencyService {
         }
     }
 
+    /** 旧式入口：请求体和响应都是已经序列化好的 JSON 字符串，给尚未迁移的命令过渡用。 */
+    public StoredResponse executeLegacy(
+            SessionPrincipal actor,
+            String method,
+            String path,
+            String key,
+            String requestJson,
+            Supplier<StoredResponse> operation) {
+        if (key == null || !UUID.fromString(key).toString().equalsIgnoreCase(key)) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST);
+        }
+        String digest = RequestDigest.digest(requestJson);
+        try {
+            return tx.execute(status -> {
+                requireUsableAccount(actor);
+                var rows = jdbc.queryForList(
+                        "SELECT * FROM api_idempotency WHERE actor_user_id=? AND http_method=? AND"
+                                + " normalized_path=? AND idempotency_key=? FOR UPDATE",
+                        actor.userId(),
+                        method,
+                        path,
+                        key);
+                if (!rows.isEmpty()) {
+                    var row = rows.getFirst();
+                    if (expiresAt(row).isAfter(clock.instant())) {
+                        return legacyOf(row, digest);
+                    }
+                    jdbc.update("DELETE FROM api_idempotency WHERE id=?", row.get("id"));
+                }
+                StoredResponse result = operation.get();
+                Instant now = clock.instant();
+                insertRecord(
+                        actor.userId(),
+                        method,
+                        path,
+                        key,
+                        digest,
+                        result.status(),
+                        result.body(),
+                        now);
+                return result;
+            });
+        } catch (DuplicateKeyException race) {
+            return legacyReplay(actor, method, path, key, digest);
+        }
+    }
+
+    private void requireUsableAccount(SessionPrincipal actor) {
+        // 顺手把账号状态再核一遍：被禁用或已改密的会话即使在幂等窗口内也不能继续写。
+        var user = jdbc.queryForMap(
+                "SELECT status,auth_revision FROM app_user WHERE id=? FOR UPDATE", actor.userId());
+        if (!"ENABLED".equals(user.get("status"))
+                || ((Number) user.get("auth_revision")).longValue() != actor.authRevision()) {
+            throw new ApiException(401, ErrorCode.UNAUTHORIZED);
+        }
+    }
+
+    private void insertRecord(
+            long actorUserId,
+            String method,
+            String path,
+            String key,
+            String digest,
+            int status,
+            String bodyJson,
+            Instant now) {
+        jdbc.update(
+                "INSERT INTO"
+                        + " api_idempotency(actor_user_id,http_method,normalized_path,idempotency_key,request_digest,response_status,response_body,created_at,expires_at)"
+                        + " VALUES (?,?,?,?,UNHEX(?),?,?,?,?)",
+                actorUserId,
+                method,
+                path,
+                key,
+                digest,
+                status,
+                bodyJson,
+                Timestamp.from(now),
+                Timestamp.from(now.plusSeconds(RETENTION_SECONDS)));
+    }
+
     /** 同键并发落败后重放已提交的结果；找不到则按幂等冲突处理。 */
-    private Outcome replay(SessionPrincipal actor, String method, String path, String key, String digest) {
+    private <T> IdempotentResponse<T> replay(
+            SessionPrincipal actor, String method, String path, String key, String digest) {
         var rows = jdbc.queryForList(
                 "SELECT * FROM api_idempotency WHERE actor_user_id=? AND http_method=? AND"
                         + " normalized_path=? AND idempotency_key=?",
@@ -167,17 +219,49 @@ public class IdempotencyService {
         return replayOf(rows.getFirst(), digest);
     }
 
-    private Outcome replayOf(Map<String, Object> row, String digest) {
+    @SuppressWarnings("unchecked")
+    private <T> IdempotentResponse<T> replayOf(Map<String, Object> row, String digest) {
         if (!Arrays.equals((byte[]) row.get("request_digest"), HexFormat.of().parseHex(digest))) {
             throw new ApiException(409, ErrorCode.IDEMPOTENCY_CONFLICT);
         }
+        // 还原成真正的 ApiResponse：data 装 JsonNode。直接强转 JsonNode 会在泛型擦除的
+        // checkcast 处 ClassCastException，所以必须读成 ApiResponse 结构本身。
+        ApiResponse<JsonNode> body =
+                json.readValue(rawBody(row), new TypeReference<ApiResponse<JsonNode>>() {});
+        int status = ((Number) row.get("response_status")).intValue();
+        return (IdempotentResponse<T>) new IdempotentResponse<>(status, body);
+    }
+
+    private StoredResponse legacyReplay(
+            SessionPrincipal actor, String method, String path, String key, String digest) {
+        var rows = jdbc.queryForList(
+                "SELECT * FROM api_idempotency WHERE actor_user_id=? AND http_method=? AND"
+                        + " normalized_path=? AND idempotency_key=?",
+                actor.userId(),
+                method,
+                path,
+                key);
+        if (rows.isEmpty()) {
+            throw new ApiException(409, ErrorCode.IDEMPOTENCY_CONFLICT);
+        }
+        return legacyOf(rows.getFirst(), digest);
+    }
+
+    private StoredResponse legacyOf(Map<String, Object> row, String digest) {
+        if (!Arrays.equals((byte[]) row.get("request_digest"), HexFormat.of().parseHex(digest))) {
+            throw new ApiException(409, ErrorCode.IDEMPOTENCY_CONFLICT);
+        }
+        // 统一成结构化 JSON 再输出，避免历史上被二次序列化的字符串响应。
+        return new StoredResponse(
+                ((Number) row.get("response_status")).intValue(),
+                json.writeValueAsString(json.readTree(rawBody(row))));
+    }
+
+    private static String rawBody(Map<String, Object> row) {
         Object body = row.get("response_body");
-        String raw = body instanceof byte[] bytes
+        return body instanceof byte[] bytes
                 ? new String(bytes, java.nio.charset.StandardCharsets.UTF_8)
                 : String.valueOf(body);
-        // 统一成结构化 JSON 再输出，避免历史上被二次序列化的字符串响应。
-        return new Outcome(
-                ((Number) row.get("response_status")).intValue(), json.writeValueAsString(json.readTree(raw)));
     }
 
     private static Instant expiresAt(Map<String, Object> row) {
