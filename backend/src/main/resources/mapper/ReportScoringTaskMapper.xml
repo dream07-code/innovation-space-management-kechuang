@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.ReportScoringTaskMapper">
+
+    <update id="markStaleForMember">
+        UPDATE report_scoring_task t
+                 JOIN report r ON r.id = t.report_id
+        SET t.status = 'STALE',
+            t.safe_error_code = #{errorCode},
+            t.finished_at = #{at},
+            t.updated_at = #{at}
+        WHERE r.member_id = #{memberId}
+          AND t.status IN ('QUEUED', 'PROCESSING', 'RETRYING')
+    </update>
+</mapper>

@@ -1,65 +1,78 @@
 package io.github.dream07code.innovationspace.controller;
-import io.github.dream07code.innovationspace.service.MemberService;
-import io.github.dream07code.innovationspace.service.LeaderService;
 
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
-import java.util.*;
+import io.github.dream07code.innovationspace.common.api.PageResult;
+import io.github.dream07code.innovationspace.dto.LeaderAppointRequest;
+import io.github.dream07code.innovationspace.dto.LeaderUpdateRequest;
+import io.github.dream07code.innovationspace.dto.MemberReasonRequest;
+import io.github.dream07code.innovationspace.security.CurrentUser;
+import io.github.dream07code.innovationspace.security.IdempotentResponse;
+import io.github.dream07code.innovationspace.security.SessionPrincipal;
+import io.github.dream07code.innovationspace.service.LeaderService;
+import io.github.dream07code.innovationspace.service.MemberService;
+import io.github.dream07code.innovationspace.vo.MemberVO;
+import jakarta.validation.Valid;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.*;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
 
+/** 方向负责人管理，全部仅学院管理员可用；任命/撤销走幂等键。 */
 @RestController
 @RequestMapping("/api/v1/direction-leaders")
 public class LeaderController {
-  private final LeaderService leaders;
-  private final MemberService members;
 
-  public LeaderController(LeaderService leaders, MemberService members) {
-    this.leaders = leaders;
-    this.members = members;
-  }
+    private final LeaderService leaders;
+    private final MemberService members;
 
-  @GetMapping
-  public ApiResponse<Map<String, Object>> list(
-      @RequestParam(defaultValue = "1") int page,
-      @RequestParam(defaultValue = "20") int size,
-      @RequestParam(required = false) String directionId) {
-    return ApiResponse.success(leaders.list(MemberController.actor(), page, size, directionId));
-  }
+    public LeaderController(LeaderService leaders, MemberService members) {
+        this.leaders = leaders;
+        this.members = members;
+    }
 
-  @PostMapping
-  public ResponseEntity<String> appoint(
-      @RequestBody Map<String, Object> request, @RequestHeader("Idempotency-Key") String key) {
-    long id = MemberService.parseId(MemberService.required(request, "memberId", 19));
-    var actor = MemberController.actor();
-    return MemberController.stored(
-        members.adminAction(
-            id,
-            request,
-            actor,
-            key,
-            "/api/v1/direction-leaders",
-            () -> leaders.appoint(id, request, actor)));
-  }
+    @GetMapping
+    public ApiResponse<PageResult<MemberVO>> list(
+            @CurrentUser SessionPrincipal actor,
+            @RequestParam(defaultValue = "1") int page,
+            @RequestParam(defaultValue = "20") int size,
+            @RequestParam(required = false) String directionId) {
+        return ApiResponse.success(leaders.list(actor, page, size, directionId));
+    }
 
-  @PatchMapping("/{memberId}")
-  public ApiResponse<Map<String, Object>> update(
-      @PathVariable long memberId, @RequestBody Map<String, Object> request) {
-    return ApiResponse.success(leaders.update(memberId, request, MemberController.actor()));
-  }
+    @PostMapping
+    public ResponseEntity<ApiResponse<MemberVO>> appoint(
+            @Valid @RequestBody LeaderAppointRequest request,
+            @RequestHeader("Idempotency-Key") String key,
+            @CurrentUser SessionPrincipal actor) {
+        IdempotentResponse<MemberVO> result = members.adminAction(
+                request.memberId(), request, actor, key, "/api/v1/direction-leaders",
+                () -> leaders.appoint(request.memberId(), request, actor));
+        return ResponseEntity.status(result.status()).body(result.body());
+    }
 
-  @PostMapping("/{memberId}/revoke")
-  public ResponseEntity<String> revoke(
-      @PathVariable long memberId,
-      @RequestBody Map<String, Object> request,
-      @RequestHeader("Idempotency-Key") String key) {
-    var actor = MemberController.actor();
-    return MemberController.stored(
-        members.adminAction(
-            memberId,
-            request,
-            actor,
-            key,
-            "/api/v1/direction-leaders/" + memberId + "/revoke",
-            () -> leaders.revoke(memberId, request, actor)));
-  }
+    @PatchMapping("/{memberId}")
+    public ApiResponse<MemberVO> update(
+            @PathVariable long memberId,
+            @Valid @RequestBody LeaderUpdateRequest request,
+            @CurrentUser SessionPrincipal actor) {
+        return ApiResponse.success(leaders.update(memberId, request, actor));
+    }
+
+    @PostMapping("/{memberId}/revoke")
+    public ResponseEntity<ApiResponse<MemberVO>> revoke(
+            @PathVariable long memberId,
+            @Valid @RequestBody MemberReasonRequest request,
+            @RequestHeader("Idempotency-Key") String key,
+            @CurrentUser SessionPrincipal actor) {
+        IdempotentResponse<MemberVO> result = members.adminAction(
+                memberId, request, actor, key, "/api/v1/direction-leaders/" + memberId + "/revoke",
+                () -> leaders.revoke(memberId, request, actor));
+        return ResponseEntity.status(result.status()).body(result.body());
+    }
 }

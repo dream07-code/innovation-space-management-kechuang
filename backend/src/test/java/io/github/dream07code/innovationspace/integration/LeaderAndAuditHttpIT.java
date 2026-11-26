@@ -74,7 +74,8 @@ class LeaderAndAuditHttpIT {
    try(var executor=java.util.concurrent.Executors.newSingleThreadExecutor()) {
     executor.submit(()->{jdbc.update("UPDATE app_user SET status='DISABLED',auth_revision=auth_revision+1 WHERE id=?",user);}).get();
    }catch(Exception ex){throw new RuntimeException(ex);}
-   memberService.update(target,java.util.Map.of("version",1,"name","Unauthorized update"),leader);
+   var patch=new io.github.dream07code.innovationspace.dto.MemberUpdateRequest();patch.setVersion(1L);patch.setName("Unauthorized update");
+   memberService.update(target,patch,leader);
   }));
   assertEquals("目标同学",jdbc.queryForObject("SELECT name FROM member WHERE id=?",String.class,target));
  }

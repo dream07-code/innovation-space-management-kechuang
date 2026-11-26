@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.MemberMapper">
+
+    <!-- 列表与负责人查询共用一份列清单，别名与 MemberRow 的构造参数一一对应。 -->
+    <sql id="memberColumns">
+        m.id AS id,
+        u.id AS userId,
+        m.student_no AS studentNo,
+        m.name AS name,
+        m.major AS major,
+        m.class_name AS className,
+        m.grade AS grade,
+        m.contact AS contact,
+        u.role AS role,
+        m.direction_id AS directionId,
+        m.membership_status AS membershipStatus,
+        u.status AS accountStatus,
+        u.must_change_password AS mustChangePassword,
+        m.joined_at AS joinedAt,
+        m.membership_started_at AS membershipStartedAt,
+        m.removed_at AS removedAt,
+        m.created_at AS createdAt,
+        m.updated_at AS updatedAt,
+        m.removal_reason AS removalReason,
+        m.version AS version
+    </sql>
+
+    <!-- 人员列表：管理员看全部角色，负责人只看所辖方向的学生。一条 SQL 出一页，禁止逐行回查。 -->
+    <select id="listRows" resultType="io.github.dream07code.innovationspace.mapper.MemberMapper$MemberRow">
+        SELECT <include refid="memberColumns"/>
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE 1 = 1
+        <if test="!admin">
+            AND u.role = 'STUDENT'
+            <choose>
+                <when test="scopes.size() > 0">
+                    AND m.direction_id IN
+                    <foreach collection="scopes" item="d" open="(" separator="," close=")">#{d}</foreach>
+                </when>
+                <otherwise>AND 1 = 0</otherwise>
+            </choose>
+        </if>
+        <if test="direction != null">AND m.direction_id = #{direction}</if>
+        <if test="keyword != null">
+            AND (m.name LIKE CONCAT('%', #{keyword}, '%') OR m.student_no LIKE CONCAT('%', #{keyword}, '%'))
+        </if>
+        <if test="status != null">AND m.membership_status = #{status}</if>
+        ORDER BY m.created_at DESC, m.id DESC
+    </select>
+
+    <!-- 负责人列表：按角色过滤，可选按授权方向筛选。 -->
+    <select id="listLeaders" resultType="io.github.dream07code.innovationspace.mapper.MemberMapper$MemberRow">
+        SELECT <include refid="memberColumns"/>
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'DIRECTION_LEADER'
+        <if test="direction != null">
+            AND EXISTS (SELECT 1 FROM leader_direction_scope s
+                        WHERE s.user_id = u.id AND s.direction_id = #{direction})
+        </if>
+        ORDER BY m.id
+    </select>
+
+    <select id="scopesFor" resultType="io.github.dream07code.innovationspace.mapper.MemberMapper$ScopeRow">
+        SELECT user_id AS userId, direction_id AS directionId
+        FROM leader_direction_scope
+        WHERE user_id IN
+        <foreach collection="userIds" item="uid" open="(" separator="," close=")">#{uid}</foreach>
+        ORDER BY user_id, direction_id
+    </select>
+
+    <select id="pointsFor" resultType="io.github.dream07code.innovationspace.mapper.MemberMapper$PointsRow">
+        SELECT member_id AS memberId, COALESCE(SUM(delta), 0) AS total
+        FROM point_ledger
+        WHERE member_id IN
+        <foreach collection="memberIds" item="mid" open="(" separator="," close=")">#{mid}</foreach>
+        GROUP BY member_id
+    </select>
+</mapper>

@@ -1,41 +1,43 @@
 package io.github.dream07code.innovationspace.controller;
 
-
-import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
-import io.github.dream07code.innovationspace.mapper.DirectionMapper;
-
 import io.github.dream07code.innovationspace.common.exception.ApiException;
-import java.util.*;
-import org.springframework.web.bind.annotation.*;
+import io.github.dream07code.innovationspace.converter.MemberConverter;
+import io.github.dream07code.innovationspace.mapper.DirectionMapper;
+import io.github.dream07code.innovationspace.vo.DirectionVO;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import java.util.List;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
 
+/** 七个方向的公开目录（登录即可读），按 id 稳定排序。 */
 @RestController
 @RequestMapping("/api/v1/directions")
 public class DirectionController {
-  private final DirectionMapper mapper;
 
-  public DirectionController(DirectionMapper mapper) {
-    this.mapper = mapper;
-  }
+    private final DirectionMapper directions;
 
-  private Map<String, Object> map(Map<String, Object> row) {
-    var m = new LinkedHashMap<String, Object>();
-    m.put("id", row.get("id").toString());
-    m.put("code", row.get("code"));
-    m.put("name", row.get("name"));
-    m.put("enabled", row.get("enabled"));
-    return m;
-  }
+    public DirectionController(DirectionMapper directions) {
+        this.directions = directions;
+    }
 
-  @GetMapping
-  public ApiResponse<List<Map<String, Object>>> list() {
-    return ApiResponse.success(mapper.list().stream().map(this::map).toList());
-  }
+    @GetMapping
+    public ApiResponse<List<DirectionVO>> list() {
+        return ApiResponse.success(directions.selectList(Wrappers.<io.github.dream07code.innovationspace.entity.Direction>lambdaQuery()
+                        .orderByAsc(io.github.dream07code.innovationspace.entity.Direction::getId))
+                .stream()
+                .map(MemberConverter::toVO)
+                .toList());
+    }
 
-  @GetMapping("/{directionId}")
-  public ApiResponse<Map<String, Object>> get(@PathVariable long directionId) {
-    var row = mapper.find(directionId);
-    if (row == null) throw new ApiException(404, ErrorCode.NOT_FOUND);
-    return ApiResponse.success(map(row));
-  }
+    @GetMapping("/{directionId}")
+    public ApiResponse<DirectionVO> get(@PathVariable long directionId) {
+        var direction = directions.selectById(directionId);
+        if (direction == null) {
+            throw ApiException.notFound();
+        }
+        return ApiResponse.success(MemberConverter.toVO(direction));
+    }
 }
