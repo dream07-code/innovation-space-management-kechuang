@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AnnouncementMapper">
+
+    <select id="selectVisible" resultType="io.github.dream07code.innovationspace.mapper.AnnouncementMapper$AnnouncementView">
+        SELECT a.id            AS id,
+               a.title         AS title,
+               a.content       AS content,
+               a.direction_id  AS directionId,
+               d.name          AS directionName,
+               a.created_at    AS createdAt
+        FROM announcement a
+                 LEFT JOIN direction d ON d.id = a.direction_id
+        WHERE a.withdrawn_at IS NULL
+        <if test="!visibleAll">
+            <choose>
+                <when test="scopes != null and scopes.size() > 0">
+                    AND (a.direction_id IS NULL OR a.direction_id IN
+                    <foreach collection="scopes" item="scope" open="(" separator="," close=")">#{scope}</foreach>
+                    )
+                </when>
+                <otherwise>AND a.direction_id IS NULL</otherwise>
+            </choose>
+        </if>
+        ORDER BY a.created_at DESC, a.id DESC
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectViewById" resultType="io.github.dream07code.innovationspace.mapper.AnnouncementMapper$AnnouncementView">
+        SELECT a.id            AS id,
+               a.title         AS title,
+               a.content       AS content,
+               a.direction_id  AS directionId,
+               d.name          AS directionName,
+               a.created_at    AS createdAt
+        FROM announcement a
+                 LEFT JOIN direction d ON d.id = a.direction_id
+        WHERE a.id = #{id}
+    </select>
+
+    <select id="selectByIdForUpdate" resultType="io.github.dream07code.innovationspace.entity.Announcement">
+        SELECT id, title, content, direction_id, created_by, created_at, withdrawn_at
+        FROM announcement
+        WHERE id = #{id}
+        FOR UPDATE
+    </select>
+
+    <select id="countDirectionById" resultType="long">
+        SELECT COUNT(*)
+        FROM direction
+        WHERE id = #{id}
+    </select>
+
+    <select id="selectDirectionIdByMemberId" resultType="java.lang.Long">
+        SELECT direction_id
+        FROM member
+        WHERE id = #{memberId}
+    </select>
+</mapper>

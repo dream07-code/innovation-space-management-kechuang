@@ -1,267 +1,187 @@
 package io.github.dream07code.innovationspace.service.impl;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
-import io.github.dream07code.innovationspace.common.api.ErrorCode;
+import io.github.dream07code.innovationspace.common.util.Ids;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
+import io.github.dream07code.innovationspace.converter.AnnouncementConverter;
+import io.github.dream07code.innovationspace.dto.AnnouncementCreateRequest;
+import io.github.dream07code.innovationspace.entity.Announcement;
+import io.github.dream07code.innovationspace.entity.Member;
+import io.github.dream07code.innovationspace.mapper.AnnouncementMapper;
+import io.github.dream07code.innovationspace.mapper.AnnouncementMapper.AnnouncementView;
+import io.github.dream07code.innovationspace.mapper.DirectionMapper;
+import io.github.dream07code.innovationspace.mapper.MemberMapper;
 import io.github.dream07code.innovationspace.security.IdempotencyService;
+import io.github.dream07code.innovationspace.security.IdempotentResponse;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AnnouncementService;
-import java.sql.Timestamp;
+import io.github.dream07code.innovationspace.service.AuditService;
+import io.github.dream07code.innovationspace.vo.AnnouncementListVO;
+import io.github.dream07code.innovationspace.vo.AnnouncementVO;
 import java.time.Clock;
-import java.time.Instant;
-import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
- * 两级站内公告：direction_id 为空即学院级（全体可见），非空即方向级
+ * 两级站内公告：directionId 为空即学院级（全体可见），非空即方向级
  * （该方向学生、所辖负责人、管理员可见）。创建与撤回走幂等键；审计
  * 记录 scope 与方向，撤回为软删除（置 withdrawn_at），重复撤回幂等。
  */
 @Service
 public class AnnouncementServiceImpl implements AnnouncementService {
-  private static final int MAX_TITLE = 120;
-  private static final int MAX_CONTENT = 2000;
   private static final int LIST_LIMIT = 5;
+  private static final String RESOURCE_TYPE = "ANNOUNCEMENT";
+  private static final String ACTION_CREATED = "ANNOUNCEMENT_CREATED";
+  private static final String ACTION_WITHDRAWN = "ANNOUNCEMENT_WITHDRAWN";
+  private static final String ROLE_ADMIN = "COLLEGE_ADMIN";
+  private static final String ROLE_LEADER = "DIRECTION_LEADER";
+  private static final String PATH_PREFIX = "/api/v1/announcements";
 
-  private final JdbcTemplate jdbc;
-  private final IdempotencyService idem;
+  private final AnnouncementMapper announcementMapper;
+  private final MemberMapper memberMapper;
+  private final DirectionMapper directionMapper;
+  private final IdempotencyService idempotency;
+  private final AuditService audit;
   private final Clock clock;
-  private final TransactionTemplate tx;
-  private final JsonMapper json = JsonMapper.builder().build();
 
   public AnnouncementServiceImpl(
-      JdbcTemplate jdbc, IdempotencyService idem, Clock clock, PlatformTransactionManager manager) {
-    this.jdbc = jdbc;
-    this.idem = idem;
+      AnnouncementMapper announcementMapper,
+      MemberMapper memberMapper,
+      DirectionMapper directionMapper,
+      IdempotencyService idempotency,
+      AuditService audit,
+      Clock clock) {
+    this.announcementMapper = announcementMapper;
+    this.memberMapper = memberMapper;
+    this.directionMapper = directionMapper;
+    this.idempotency = idempotency;
+    this.audit = audit;
     this.clock = clock;
-    this.tx = new TransactionTemplate(manager);
   }
 
   @Override
-  public IdempotencyService.StoredResponse create(
-      Map<String, Object> request, SessionPrincipal actor, String key) {
-    if (request == null) throw bad();
-    String title = text(request, "title", MAX_TITLE);
-    String content = text(request, "content", MAX_CONTENT);
-    Long directionId = parseOptionalDirection(request.get("directionId"));
+  public IdempotentResponse<AnnouncementVO> create(
+      AnnouncementCreateRequest request, SessionPrincipal actor, String key) {
+    // 先做不依赖写库的校验与权限判断，再进幂等事务。
+    Long directionId = Ids.optionalId(request.directionId());
+    requireDirectionExists(directionId);
     requirePublishRole(actor, directionId);
-    return idem.executeLegacy(
+    return idempotency.execute(
         actor,
         "POST",
-        "/api/v1/announcements",
+        PATH_PREFIX,
         key,
-        json.writeValueAsString(request),
-        () ->
-            tx.execute(
-                status -> {
-                  Instant now = clock.instant();
-                  jdbc.update(
-                      "INSERT INTO announcement(title,content,direction_id,created_by,created_at)"
-                          + " VALUES(?,?,?,?,?)",
-                      title,
-                      content,
-                      directionId,
-                      actor.userId(),
-                      Timestamp.from(now));
-                  long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-                  audit(actor, "ANNOUNCEMENT_CREATED", id, directionId);
-                  return new IdempotencyService.StoredResponse(
-                      201, json.writeValueAsString(ApiResponse.success(response(id))));
-                }));
+        request,
+        () -> doCreate(request, actor, directionId));
+  }
+
+  private IdempotentResponse<AnnouncementVO> doCreate(
+      AnnouncementCreateRequest request, SessionPrincipal actor, Long directionId) {
+    Announcement announcement = new Announcement();
+    announcement.setTitle(request.title());
+    announcement.setContent(request.content());
+    announcement.setDirectionId(directionId);
+    announcement.setCreatedBy(actor.userId());
+    announcement.setCreatedAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    announcementMapper.insert(announcement);
+    AnnouncementVO vo = AnnouncementConverter.toVO(requireView(announcement.getId()));
+    audit.record(actor, ACTION_CREATED, RESOURCE_TYPE, announcement.getId(), "发布公告");
+    return new IdempotentResponse<>(201, ApiResponse.success(vo));
   }
 
   @Override
-  public Map<String, Object> list(SessionPrincipal actor) {
-    StringBuilder where =
-        new StringBuilder(" WHERE a.withdrawn_at IS NULL AND (a.direction_id IS NULL");
-    List<Object> args = new ArrayList<>();
-    if (!"COLLEGE_ADMIN".equals(actor.role())) {
-      List<Long> visibleDirections = visibleDirectionIds(actor);
-      if (visibleDirections.isEmpty()) {
-        // 无所属方向的非管理员只能看到学院级公告。
-        where.append(")");
-      } else {
-        where.append(" OR a.direction_id IN (");
-        where.append(String.join(",", java.util.Collections.nCopies(visibleDirections.size(), "?")));
-        where.append("))");
-        args.addAll(visibleDirections);
-      }
-    } else {
-      // 管理员全量可见：学院级 + 所有方向级。
-      where.append(" OR a.direction_id IS NOT NULL)");
-    }
-    var rows =
-        jdbc.queryForList(
-            "SELECT a.id,a.title,a.content,a.direction_id,d.name AS direction_name,a.created_at"
-                + " FROM announcement a LEFT JOIN direction d ON d.id=a.direction_id"
-                + where
-                + " ORDER BY a.created_at DESC,a.id DESC LIMIT "
-                + LIST_LIMIT,
-            args.toArray());
-    var items = new ArrayList<Map<String, Object>>();
-    for (var row : rows) {
-      items.add(toItem(row));
-    }
-    var out = new LinkedHashMap<String, Object>();
-    out.put("items", items);
-    out.put("total", items.size());
-    return out;
+  public AnnouncementListVO list(SessionPrincipal actor) {
+    boolean admin = ROLE_ADMIN.equals(actor.role());
+    List<Long> scopes = admin ? List.of() : visibleDirectionIds(actor);
+    List<AnnouncementView> views = announcementMapper.selectVisible(LIST_LIMIT, admin, scopes);
+    List<AnnouncementVO> items = AnnouncementConverter.toVOList(views);
+    return new AnnouncementListVO(items, items.size());
   }
 
   @Override
-  public IdempotencyService.StoredResponse withdraw(long id, SessionPrincipal actor, String key) {
-    return idem.executeLegacy(
+  public IdempotentResponse<AnnouncementVO> withdraw(
+      long announcementId, SessionPrincipal actor, String key) {
+    return idempotency.execute(
         actor,
         "POST",
-        "/api/v1/announcements/" + id + "/withdraw",
+        PATH_PREFIX + "/" + announcementId + "/withdraw",
         key,
-        "{}",
-        () ->
-            tx.execute(
-                status -> {
-                  var row = lockedRow(id);
-                  requireWithdrawRole(actor, row);
-                  if (row.get("withdrawn_at") != null) {
-                    // 已撤回：幂等返回现状。
-                    return new IdempotencyService.StoredResponse(
-                        200, json.writeValueAsString(ApiResponse.success(response(id))));
-                  }
-                  jdbc.update(
-                      "UPDATE announcement SET withdrawn_at=? WHERE id=?",
-                      Timestamp.from(clock.instant()),
-                      id);
-                  audit(
-                      actor,
-                      "ANNOUNCEMENT_WITHDRAWN",
-                      id,
-                      row.get("direction_id") == null
-                          ? null
-                          : ((Number) row.get("direction_id")).longValue());
-                  return new IdempotencyService.StoredResponse(
-                      200, json.writeValueAsString(ApiResponse.success(response(id))));
-                }));
+        Map.of(),
+        () -> doWithdraw(announcementId, actor));
   }
 
-  private Map<String, Object> toItem(Map<String, Object> row) {
-    var out = new LinkedHashMap<String, Object>();
-    out.put("id", String.valueOf(row.get("id")));
-    out.put("title", row.get("title"));
-    out.put("content", row.get("content"));
-    boolean directed = row.get("direction_id") != null;
-    out.put("scope", directed ? "DIRECTION" : "COLLEGE");
-    out.put("directionId", directed ? String.valueOf(row.get("direction_id")) : null);
-    out.put("directionName", row.get("direction_name"));
-    out.put("createdAt", time(row.get("created_at")));
-    return out;
+  private IdempotentResponse<AnnouncementVO> doWithdraw(long announcementId, SessionPrincipal actor) {
+    Announcement locked = announcementMapper.selectByIdForUpdate(announcementId);
+    if (locked == null) throw ApiException.notFound();
+    requireWithdrawRole(actor, locked);
+    if (locked.getWithdrawnAt() != null) {
+      // 已撤回：幂等返回现状。
+      return new IdempotentResponse<>(200, ApiResponse.success(AnnouncementConverter.toVO(requireView(announcementId))));
+    }
+    announcementMapper.update(
+        null,
+        Wrappers.<Announcement>lambdaUpdate()
+            .eq(Announcement::getId, announcementId)
+            .set(Announcement::getWithdrawnAt, LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC)));
+    audit.record(actor, ACTION_WITHDRAWN, RESOURCE_TYPE, announcementId, "撤回公告");
+    return new IdempotentResponse<>(200, ApiResponse.success(AnnouncementConverter.toVO(requireView(announcementId))));
   }
 
-  private Map<String, Object> response(long id) {
-    var rows =
-        jdbc.queryForList(
-            "SELECT a.id,a.title,a.content,a.direction_id,d.name AS direction_name,a.created_at"
-                + " FROM announcement a LEFT JOIN direction d ON d.id=a.direction_id WHERE a.id=?",
-            id);
-    if (rows.isEmpty()) throw notFound();
-    return toItem(rows.getFirst());
-  }
-
-  private Map<String, Object> lockedRow(long id) {
-    var rows =
-        jdbc.queryForList("SELECT * FROM announcement WHERE id=? FOR UPDATE", id);
-    if (rows.isEmpty()) throw notFound();
-    return rows.getFirst();
+  private AnnouncementView requireView(long announcementId) {
+    AnnouncementView view = announcementMapper.selectViewById(announcementId);
+    if (view == null) throw ApiException.notFound();
+    return view;
   }
 
   /** 学生=本人方向；负责人=所辖方向；管理员=全量（调用方特判，不进来）。 */
   private List<Long> visibleDirectionIds(SessionPrincipal actor) {
-    if ("DIRECTION_LEADER".equals(actor.role())) {
+    if (ROLE_LEADER.equals(actor.role())) {
       return actor.managedDirectionIds();
     }
     if (actor.memberId() == null) return List.of();
-    Long direction =
-        jdbc.queryForObject(
-            "SELECT direction_id FROM member WHERE id=?", Long.class, actor.memberId());
-    return direction == null ? List.of() : List.of(direction);
+    Member member = memberMapper.selectById(actor.memberId());
+    return member == null || member.getDirectionId() == null
+        ? List.of()
+        : List.of(member.getDirectionId());
   }
 
   private void requirePublishRole(SessionPrincipal actor, Long directionId) {
     switch (actor.role()) {
-      case "COLLEGE_ADMIN" -> {
+      case ROLE_ADMIN -> {
         // 管理员可不带 directionId（学院级）或任选方向。
       }
-      case "DIRECTION_LEADER" -> {
-        if (directionId == null) throw bad();
-        if (!actor.managedDirectionIds().contains(directionId))
-          throw new ApiException(403, ErrorCode.FORBIDDEN);
+      case ROLE_LEADER -> {
+        if (directionId == null) {
+          throw ApiException.bad("directionId: 负责人发布方向级公告时必须携带所辖方向");
+        }
+        if (!actor.managedDirectionIds().contains(directionId)) {
+          throw ApiException.forbidden();
+        }
       }
-      default -> throw new ApiException(403, ErrorCode.FORBIDDEN);
+      default -> throw ApiException.forbidden();
     }
   }
 
-  private void requireWithdrawRole(SessionPrincipal actor, Map<String, Object> row) {
-    if ("COLLEGE_ADMIN".equals(actor.role())) return;
-    if (!"DIRECTION_LEADER".equals(actor.role())) throw new ApiException(403, ErrorCode.FORBIDDEN);
-    boolean directed = row.get("direction_id") != null;
-    if (directed
-        && !actor.managedDirectionIds()
-            .contains(((Number) row.get("direction_id")).longValue())) {
+  private void requireWithdrawRole(SessionPrincipal actor, Announcement announcement) {
+    if (ROLE_ADMIN.equals(actor.role())) return;
+    if (!ROLE_LEADER.equals(actor.role())) throw ApiException.forbidden();
+    if (announcement.getDirectionId() != null
+        && !actor.managedDirectionIds().contains(announcement.getDirectionId())) {
       // 不可见的方向公告按不存在处理，避免枚举。
-      throw notFound();
+      throw ApiException.notFound();
     }
-    if (((Number) row.get("created_by")).longValue() != actor.userId()) {
+    if (announcement.getCreatedBy() != actor.userId()) {
       // 可见但非本人发布（含学院级）：无权撤回。
-      throw new ApiException(403, ErrorCode.FORBIDDEN);
+      throw ApiException.forbidden();
     }
   }
 
-  private Long parseOptionalDirection(Object value) {
-    if (value == null) return null;
-    if (!(value instanceof String text) || !text.matches("[1-9][0-9]{0,18}")) throw bad();
-    long direction = Long.parseLong(text);
-    Long exists =
-        jdbc.queryForObject("SELECT COUNT(*) FROM direction WHERE id=?", Long.class, direction);
-    if (exists == null || exists == 0) throw notFound();
-    return direction;
-  }
-
-  private void audit(SessionPrincipal actor, String action, long id, Long directionId) {
-    jdbc.update(
-        "INSERT INTO audit_log(actor_user_id,action,resource_type,resource_id,summary,result,occurred_at) VALUES(?,?,'ANNOUNCEMENT',?,?,'SUCCESS',?)",
-        actor.userId(),
-        action,
-        id,
-        action,
-        Timestamp.from(clock.instant()));
-    jdbc.update(
-        "UPDATE audit_log SET detail=JSON_OBJECT('directionId',?) WHERE id=LAST_INSERT_ID()",
-        directionId);
-  }
-
-  private static String text(Map<String, Object> request, String field, int max) {
-    Object value = request.get(field);
-    if (!(value instanceof String text) || text.isBlank() || text.length() > max) throw bad();
-    return text;
-  }
-
-  private static Instant time(Object value) {
-    if (value instanceof Timestamp timestamp) return timestamp.toInstant();
-    if (value instanceof java.time.LocalDateTime local) return local.toInstant(java.time.ZoneOffset.UTC);
-    return (Instant) value;
-  }
-
-  private static ApiException bad() {
-    return new ApiException(400, ErrorCode.INVALID_REQUEST);
-  }
-
-  private static ApiException notFound() {
-    return new ApiException(404, ErrorCode.NOT_FOUND);
+  private void requireDirectionExists(Long directionId) {
+    if (directionId == null) return;
+    if (directionMapper.selectById(directionId) == null) throw ApiException.notFound();
   }
 }

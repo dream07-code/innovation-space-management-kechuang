@@ -1,32 +1,54 @@
 package io.github.dream07code.innovationspace.service.impl;
 
-
-import io.github.dream07code.innovationspace.service.support.InactivityPolicy;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import io.github.dream07code.innovationspace.common.util.Jsons;
+import io.github.dream07code.innovationspace.common.util.TimeFormat;
 import io.github.dream07code.innovationspace.config.properties.MembershipRemovalProperties;
+import io.github.dream07code.innovationspace.entity.AppUser;
+import io.github.dream07code.innovationspace.entity.AuditLog;
+import io.github.dream07code.innovationspace.entity.Member;
+import io.github.dream07code.innovationspace.mapper.AppUserMapper;
+import io.github.dream07code.innovationspace.mapper.AuditLogMapper;
+import io.github.dream07code.innovationspace.mapper.MemberMapper;
+import io.github.dream07code.innovationspace.mapper.MembershipRemovalMapper;
+import io.github.dream07code.innovationspace.mapper.MembershipRemovalMapper.ActiveMember;
+import io.github.dream07code.innovationspace.mapper.MembershipRemovalMapper.Candidate;
 import io.github.dream07code.innovationspace.service.MembershipRemovalService;
 import io.github.dream07code.innovationspace.service.PointLedgerService;
-
-
-import io.github.dream07code.innovationspace.service.PointLedgerService;
-import java.sql.Timestamp;
+import io.github.dream07code.innovationspace.service.support.InactivityPolicy;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Map;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+/**
+ * 成员不活跃自动移出：连续 14 个完整自然日（按 Asia/Shanghai 日界）未提交日报的学生
+ * 移出并收尾（积分冲正、评分任务置 STALE、会话吊销、审计留痕）。
+ *
+ * <p>单个成员的移出在自己的事务里执行：removeDueMembers 通过 this 调用
+ * removeDueMember（自调用），@Transactional 代理不生效，故沿用显式
+ * TransactionTemplate；这也让 Mockito spy 能拦截单成员调用（批量失败隔离依赖它）。
+ */
 @Service
 public class MembershipRemovalServiceImpl implements MembershipRemovalService {
-  private static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
-  private final JdbcTemplate jdbc;
+  private static final String REMOVAL_REASON = "TWO_WEEKS_NO_DAILY_REPORT";
+  private static final String REVOKE_REASON = "MEMBER_AUTO_REMOVED";
+  private static final String STATUS_ACTIVE = "ACTIVE";
+  private static final String STATUS_REMOVED = "REMOVED";
+  private static final String RESOURCE_TYPE_MEMBER = "MEMBER";
+  private static final String ACTION_REMOVED = "MEMBER_AUTO_REMOVED";
+  private static final String ACTION_REMOVAL_FAILED = "MEMBER_AUTO_REMOVAL_FAILED";
+
+  private final MembershipRemovalMapper removalMapper;
+  private final MemberMapper memberMapper;
+  private final AppUserMapper appUserMapper;
+  private final AuditLogMapper auditLogMapper;
   private final PointLedgerService points;
   private final InactivityPolicy policy;
   private final Clock clock;
@@ -34,13 +56,19 @@ public class MembershipRemovalServiceImpl implements MembershipRemovalService {
   private final TransactionTemplate tx;
 
   public MembershipRemovalServiceImpl(
-      JdbcTemplate jdbc,
+      MembershipRemovalMapper removalMapper,
+      MemberMapper memberMapper,
+      AppUserMapper appUserMapper,
+      AuditLogMapper auditLogMapper,
       PointLedgerService points,
       InactivityPolicy policy,
       Clock clock,
       MembershipRemovalProperties properties,
       PlatformTransactionManager manager) {
-    this.jdbc = jdbc;
+    this.removalMapper = removalMapper;
+    this.memberMapper = memberMapper;
+    this.appUserMapper = appUserMapper;
+    this.auditLogMapper = auditLogMapper;
     this.points = points;
     this.policy = policy;
     this.clock = clock;
@@ -48,10 +76,12 @@ public class MembershipRemovalServiceImpl implements MembershipRemovalService {
     this.tx = new TransactionTemplate(manager);
   }
 
+  @Override
   public int removeDueMembers() {
     int removed = 0;
-    for (Map<String, Object> candidate : candidates(null, properties.getRemovalBatchSize())) {
-      long memberId = ((Number) candidate.get("id")).longValue();
+    List<Candidate> candidates = removalMapper.selectCandidates(null, properties.getRemovalBatchSize());
+    for (Candidate candidate : candidates) {
+      long memberId = candidate.memberId();
       try {
         if (removeDueMember(memberId)) removed++;
       } catch (Exception failure) {
@@ -61,127 +91,113 @@ public class MembershipRemovalServiceImpl implements MembershipRemovalService {
     return removed;
   }
 
+  @Override
   public boolean removeDueMember(long memberId) {
-    if (candidates(memberId, 1).isEmpty()) return false;
+    // 便宜的候选预检；并发变化由锁内重查兜底。
+    if (removalMapper.selectCandidates(memberId, 1).isEmpty()) return false;
     Instant now = clock.instant();
-    LocalDate businessDate = LocalDate.now(clock.withZone(BUSINESS_ZONE));
+    LocalDate businessDate = LocalDate.now(clock.withZone(TimeFormat.BUSINESS_ZONE));
     Boolean removed =
         tx.execute(
             status -> {
-              Long userId =
-                  jdbc.queryForObject(
-                      "SELECT id FROM app_user WHERE member_id=? FOR UPDATE", Long.class, memberId);
-              var locked =
-                  jdbc.queryForMap(
-                      "SELECT id,membership_started_at FROM member WHERE id=? AND membership_status='ACTIVE' FOR UPDATE",
-                      memberId);
-              Instant membershipStarted = instant(locked.get("membership_started_at"));
-              Instant lastSubmitted = latestDailySubmitted(memberId, membershipStarted);
+              // 锁顺序：先 app_user 后 member，与补交日报路径一致，避免交叉死锁。
+              Long userId = removalMapper.selectUserIdByMemberIdForUpdate(memberId);
+              ActiveMember locked = removalMapper.selectActiveMemberForUpdate(memberId);
+              if (userId == null || locked == null) return false;
+              LocalDateTime membershipStartedUtc = locked.membershipStartedAt();
+              Instant membershipStarted = TimeFormat.toInstant(membershipStartedUtc);
+              LocalDateTime lastSubmittedUtc =
+                  removalMapper.selectLatestDailySubmittedAt(memberId, membershipStartedUtc);
+              Instant lastSubmitted = TimeFormat.toInstant(lastSubmittedUtc);
               var evaluation =
                   policy.evaluate(
                       businessDate,
-                      localDate(locked.get("membership_started_at")),
-                      lastSubmitted == null ? null : localDate(Timestamp.from(lastSubmitted)));
+                      businessDate(membershipStartedUtc),
+                      lastSubmittedUtc == null ? null : businessDate(lastSubmittedUtc));
               if (!evaluation.removable()) return false;
+              LocalDateTime nowUtc = LocalDateTime.ofInstant(now, ZoneOffset.UTC);
               int changed =
-                  jdbc.update(
-                      "UPDATE member SET membership_status='REMOVED',removed_at=?,removal_reason=?,"
-                          + "version=version+1,updated_at=? WHERE id=? AND membership_status='ACTIVE'",
-                      Timestamp.from(now),
-                      "TWO_WEEKS_NO_DAILY_REPORT",
-                      Timestamp.from(now),
-                      memberId);
+                  memberMapper.update(
+                      null,
+                      Wrappers.<Member>lambdaUpdate()
+                          .eq(Member::getId, memberId)
+                          .eq(Member::getMembershipStatus, STATUS_ACTIVE)
+                          .set(Member::getMembershipStatus, STATUS_REMOVED)
+                          .set(Member::getRemovedAt, nowUtc)
+                          .set(Member::getRemovalReason, REMOVAL_REASON)
+                          .setSql("version=version+1")
+                          .set(Member::getUpdatedAt, nowUtc));
               if (changed == 0) return false;
-              jdbc.update(
-                  "UPDATE report_scoring_task t JOIN report r ON r.id=t.report_id"
-                      + " SET t.status='STALE',t.safe_error_code='MEMBER_REMOVED',t.finished_at=?,t.updated_at=?"
-                      + " WHERE r.member_id=? AND t.status IN ('QUEUED','PROCESSING','RETRYING')",
-                  Timestamp.from(now),
-                  Timestamp.from(now),
-                  memberId);
+              removalMapper.markScoringTasksStale(memberId, nowUtc, nowUtc);
               points.reverseNonZeroEntries(memberId, InactivityPolicy.RULE_VERSION, now);
-              jdbc.update("UPDATE app_user SET auth_revision=auth_revision+1 WHERE id=?", userId);
-              jdbc.update(
-                  "UPDATE auth_session SET revoked_at=COALESCE(revoked_at,?),revoke_reason=? WHERE user_id=?",
-                  Timestamp.from(now),
-                  "MEMBER_AUTO_REMOVED",
-                  userId);
-              jdbc.update(
-                  "INSERT INTO audit_log(actor_user_id,action,resource_type,resource_id,reason,summary,result,detail,occurred_at)"
-                      + " VALUES(NULL,'MEMBER_AUTO_REMOVED','MEMBER',?,?,'Removed inactive student','SUCCESS',JSON_OBJECT("
-                      + "'reasonCode',?,'membershipStartedAt',?,'lastDailySubmittedAt',?,'completedInactiveDays',?,'thresholdDays',?,'ruleVersion',?),?)",
-                  memberId,
-                  "TWO_WEEKS_NO_DAILY_REPORT",
-                  "TWO_WEEKS_NO_DAILY_REPORT",
-                  iso(membershipStarted),
-                  lastSubmitted == null ? null : iso(lastSubmitted),
-                  evaluation.completedInactiveDays(),
-                  InactivityPolicy.THRESHOLD_DAYS,
-                  InactivityPolicy.RULE_VERSION,
-                  Timestamp.from(now));
+              appUserMapper.update(
+                  null,
+                  Wrappers.<AppUser>lambdaUpdate()
+                      .eq(AppUser::getId, userId)
+                      .setSql("auth_revision=auth_revision+1"));
+              removalMapper.revokeAuthSessions(userId, nowUtc, REVOKE_REASON);
+              insertRemovalAudit(memberId, membershipStarted, lastSubmitted, evaluation);
               return true;
             });
     return Boolean.TRUE.equals(removed);
   }
 
-  private Instant latestDailySubmitted(long memberId, Instant membershipStarted) {
-    var rows =
-        jdbc.queryForList(
-            "SELECT first_submitted_at FROM report"
-                + " WHERE member_id=? AND report_type='DAILY' AND status='SUBMITTED'"
-                + " AND first_submitted_at>=? ORDER BY first_submitted_at DESC LIMIT 1 FOR UPDATE",
-            memberId,
-            Timestamp.from(membershipStarted));
-    return rows.isEmpty() || rows.getFirst().get("first_submitted_at") == null
-        ? null
-        : instant(rows.getFirst().get("first_submitted_at"));
+  /** MEMBER_AUTO_REMOVED 的 detail 结构，字段顺序与旧 JSON_OBJECT 一致。 */
+  private record RemovalAuditDetail(
+      String reasonCode,
+      String membershipStartedAt,
+      String lastDailySubmittedAt,
+      int completedInactiveDays,
+      int thresholdDays,
+      String ruleVersion) {}
+
+  private record RemovalFailureDetail(String reasonCode) {}
+
+  private void insertRemovalAudit(
+      long memberId,
+      Instant membershipStarted,
+      Instant lastSubmitted,
+      InactivityPolicy.Evaluation evaluation) {
+    AuditLog entry = new AuditLog();
+    entry.setAction(ACTION_REMOVED);
+    entry.setResourceType(RESOURCE_TYPE_MEMBER);
+    entry.setResourceId(memberId);
+    entry.setReason(REMOVAL_REASON);
+    entry.setSummary("Removed inactive student");
+    entry.setResult("SUCCESS");
+    entry.setDetail(
+        Jsons.toJson(
+            new RemovalAuditDetail(
+                REMOVAL_REASON,
+                iso(membershipStarted),
+                lastSubmitted == null ? null : iso(lastSubmitted),
+                evaluation.completedInactiveDays(),
+                InactivityPolicy.THRESHOLD_DAYS,
+                InactivityPolicy.RULE_VERSION)));
+    entry.setOccurredAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+    auditLogMapper.insert(entry);
   }
 
   private void recordFailureSafely(long memberId) {
     try {
-      jdbc.update(
-          "INSERT INTO audit_log(actor_user_id,action,resource_type,resource_id,reason,summary,result,detail,occurred_at)"
-              + " VALUES(NULL,'MEMBER_AUTO_REMOVAL_FAILED','MEMBER',?,'MEMBER_AUTO_REMOVAL_FAILED',"
-              + "'Skipped one member after failure','FAILURE',JSON_OBJECT('reasonCode',?),?)",
-          memberId,
-          "MEMBER_AUTO_REMOVAL_FAILED",
-          Timestamp.from(clock.instant()));
+      AuditLog entry = new AuditLog();
+      entry.setAction(ACTION_REMOVAL_FAILED);
+      entry.setResourceType(RESOURCE_TYPE_MEMBER);
+      entry.setResourceId(memberId);
+      entry.setReason(ACTION_REMOVAL_FAILED);
+      entry.setSummary("Skipped one member after failure");
+      entry.setResult("FAILURE");
+      entry.setDetail(Jsons.toJson(new RemovalFailureDetail(ACTION_REMOVAL_FAILED)));
+      entry.setOccurredAt(LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC));
+      auditLogMapper.insert(entry);
     } catch (Exception ignored) {
-      // Database-wide failures remain retryable on the next scheduled run.
+      // 数据库级故障保持可重试：下一轮调度继续。
     }
   }
 
-  private List<Map<String, Object>> candidates(Long memberId, int limit) {
-    String where =
-        " WHERE m.membership_status='ACTIVE' AND u.role='STUDENT'"
-            + (memberId == null ? "" : " AND m.id=?");
-    String sql =
-        "SELECT m.id,u.id user_id,m.membership_started_at,"
-            + "MAX(CASE WHEN r.report_type='DAILY' AND r.status='SUBMITTED'"
-            + " AND r.first_submitted_at>=m.membership_started_at THEN r.first_submitted_at END)"
-            + " last_daily_submitted_at FROM member m"
-            + " JOIN app_user u ON u.member_id=m.id"
-            + " LEFT JOIN report r ON r.member_id=m.id"
-            + where
-            + " GROUP BY m.id,u.id,m.membership_started_at ORDER BY m.id";
-    if (memberId != null) return jdbc.queryForList(sql + " LIMIT 1", memberId);
-    return jdbc.queryForList(sql + " LIMIT ?", limit);
-  }
-
-  private static LocalDate localDate(Object value) {
-    Instant instant;
-    if (value instanceof Timestamp timestamp) instant = timestamp.toInstant();
-    else if (value instanceof LocalDateTime local) instant = local.toInstant(ZoneOffset.UTC);
-    else if (value instanceof Instant temporal) instant = temporal;
-    else throw new IllegalStateException("Unsupported timestamp");
-    return instant.atZone(BUSINESS_ZONE).toLocalDate();
-  }
-
-  private static Instant instant(Object value) {
-    if (value instanceof Timestamp timestamp) return timestamp.toInstant();
-    if (value instanceof LocalDateTime local) return local.toInstant(ZoneOffset.UTC);
-    if (value instanceof Instant temporal) return temporal;
-    throw new IllegalStateException("Unsupported timestamp");
+  /** 库内 UTC 时间 → 业务时区自然日，与 InactivityPolicy 的日界口径一致。 */
+  private static LocalDate businessDate(LocalDateTime utc) {
+    return utc.toInstant(ZoneOffset.UTC).atZone(TimeFormat.BUSINESS_ZONE).toLocalDate();
   }
 
   private static String iso(Instant value) {

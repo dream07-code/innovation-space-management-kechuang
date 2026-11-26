@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.MembershipRemovalMapper">
+
+    <select id="selectCandidates" resultType="io.github.dream07code.innovationspace.mapper.MembershipRemovalMapper$Candidate">
+        SELECT m.id AS memberId
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE m.membership_status = 'ACTIVE'
+          AND u.role = 'STUDENT'
+        <if test="memberId != null">AND m.id = #{memberId}</if>
+        ORDER BY m.id
+        LIMIT #{limit}
+    </select>
+
+    <select id="selectUserIdByMemberIdForUpdate" resultType="java.lang.Long">
+        SELECT id
+        FROM app_user
+        WHERE member_id = #{memberId}
+        FOR UPDATE
+    </select>
+
+    <select id="selectActiveMemberForUpdate" resultType="io.github.dream07code.innovationspace.mapper.MembershipRemovalMapper$ActiveMember">
+        SELECT id                   AS id,
+               membership_started_at AS membershipStartedAt
+        FROM member
+        WHERE id = #{memberId}
+          AND membership_status = 'ACTIVE'
+        FOR UPDATE
+    </select>
+
+    <select id="selectLatestDailySubmittedAt" resultType="java.time.LocalDateTime">
+        SELECT r.first_submitted_at
+        FROM report r
+        WHERE r.member_id = #{memberId}
+          AND r.report_type = 'DAILY'
+          AND r.status = 'SUBMITTED'
+          AND r.first_submitted_at &gt;= #{since}
+        ORDER BY r.first_submitted_at DESC
+        LIMIT 1
+        FOR UPDATE
+    </select>
+
+    <update id="markScoringTasksStale">
+        UPDATE report_scoring_task t
+                 JOIN report r ON r.id = t.report_id
+        SET t.status           = 'STALE',
+            t.safe_error_code  = 'MEMBER_REMOVED',
+            t.finished_at      = #{finishedAt},
+            t.updated_at       = #{updatedAt}
+        WHERE r.member_id = #{memberId}
+          AND t.status IN ('QUEUED', 'PROCESSING', 'RETRYING')
+    </update>
+
+    <update id="revokeAuthSessions">
+        UPDATE auth_session
+        SET revoked_at    = COALESCE(revoked_at, #{revokedAt}),
+            revoke_reason = #{revokeReason}
+        WHERE user_id = #{userId}
+    </update>
+</mapper>
