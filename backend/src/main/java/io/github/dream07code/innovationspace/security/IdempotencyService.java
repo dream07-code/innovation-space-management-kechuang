@@ -112,7 +112,7 @@ public class IdempotencyService {
                         json.writeValueAsString(result.body()),
                         Timestamp.from(now),
                         Timestamp.from(now.plusSeconds(RETENTION_SECONDS)));
-                return result;
+                return normalize(result);
             });
         } catch (DuplicateKeyException race) {
             // 同键并发：READ COMMITTED 下两个请求都可能穿过上面的查询，先提交者写入成功，
@@ -120,6 +120,17 @@ public class IdempotencyService {
             // 直接重放先写入方保存的响应即可。
             return replay(actor, method, path, key, digest);
         }
+    }
+
+    /**
+     * 首次执行也统一走一次「序列化→读回」，让响应体和重放时的表示完全一致：
+     * data 都是读回的 JsonNode，两次响应可比较、字节级可复现。
+     */
+    @SuppressWarnings("unchecked")
+    private <T> IdempotentResponse<T> normalize(IdempotentResponse<T> result) {
+        ApiResponse<JsonNode> body =
+                json.readValue(json.writeValueAsString(result.body()), new TypeReference<ApiResponse<JsonNode>>() {});
+        return (IdempotentResponse<T>) new IdempotentResponse<>(result.status(), body);
     }
 
     /** 旧式入口：请求体和响应都是已经序列化好的 JSON 字符串，给尚未迁移的命令过渡用。 */
