@@ -1,0 +1,130 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper">
+
+    <select id="selectStudentMember" resultType="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper$StudentMemberRow">
+        SELECT m.direction_id      AS directionId,
+               m.membership_status AS membershipStatus
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE m.id = #{memberId}
+          AND u.role = 'STUDENT'
+    </select>
+
+    <select id="countPendingOj" resultType="long">
+        SELECT COUNT(*)
+        FROM assessment_submission
+        WHERE member_id = #{memberId}
+          AND status IN ('RECEIVED', 'JUDGING')
+    </select>
+
+    <select id="selectLastReportTimes" resultType="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper$LastReportRow">
+        SELECT MAX(CASE WHEN report_type = 'DAILY' AND status = 'SUBMITTED' THEN first_submitted_at END)   AS lastDaily,
+               MAX(CASE WHEN report_type = 'WEEKLY' AND status = 'SUBMITTED' THEN first_submitted_at END)  AS lastWeekly
+        FROM report
+        WHERE member_id = #{memberId}
+    </select>
+
+    <select id="countDailySubmitted" resultType="long">
+        SELECT COUNT(*)
+        FROM report
+        WHERE member_id = #{memberId}
+          AND report_type = 'DAILY'
+          AND status = 'SUBMITTED'
+          AND first_submitted_at &gt;= #{startUtc}
+          AND first_submitted_at &lt; #{endUtc}
+    </select>
+
+    <select id="countWeeklySubmitted" resultType="long">
+        SELECT COUNT(*)
+        FROM report
+        WHERE member_id = #{memberId}
+          AND report_type = 'WEEKLY'
+          AND status = 'SUBMITTED'
+          AND first_submitted_at &gt;= #{startUtc}
+          AND first_submitted_at &lt; #{endUtc}
+    </select>
+
+    <select id="sumPointsAdded" resultType="long">
+        SELECT COALESCE(SUM(CASE WHEN delta &gt; 0 THEN delta ELSE 0 END), 0)
+        FROM point_ledger
+        WHERE member_id = #{memberId}
+          AND business_effective_at &gt;= #{startUtc}
+          AND business_effective_at &lt; #{endUtc}
+    </select>
+
+    <select id="selectLastDailySubmitted" resultType="java.time.LocalDateTime">
+        SELECT MAX(first_submitted_at)
+        FROM report
+        WHERE member_id = #{memberId}
+          AND report_type = 'DAILY'
+          AND status = 'SUBMITTED'
+    </select>
+
+    <select id="selectRecentReports" resultType="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper$ReportRow">
+        SELECT id              AS id,
+               report_type     AS reportType,
+               status          AS status,
+               score_status    AS scoreStatus,
+               first_submitted_at AS firstSubmittedAt
+        FROM report
+        WHERE member_id = #{memberId}
+        ORDER BY COALESCE(first_submitted_at, created_at) DESC, id DESC
+        LIMIT 10
+    </select>
+
+    <!-- 一场考核可以有多道程序题、多条提交；按考核取本人最后一次提交，一场只留一行。 -->
+    <select id="selectAssessments" resultType="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper$AssessmentRow">
+        SELECT a.id                     AS id,
+               a.title                  AS title,
+               a.status                 AS status,
+               a.results_published_at   AS resultsPublishedAt,
+               l.status                 AS submissionStatus,
+               r.technical_verdict      AS technicalVerdict,
+               r.final_score            AS finalScore,
+               r.score_source           AS scoreSource
+        FROM assessment a
+                 LEFT JOIN (
+                     SELECT s.assessment_id, s.status, s.id,
+                            ROW_NUMBER() OVER (PARTITION BY s.assessment_id ORDER BY s.submitted_at DESC, s.id DESC) AS rn
+                     FROM assessment_submission s
+                     WHERE s.member_id = #{memberId}
+                 ) l ON l.assessment_id = a.id AND l.rn = 1
+                 LEFT JOIN assessment_result r ON r.submission_id = l.id
+        WHERE a.direction_id = #{directionId}
+          AND a.status IN ('PUBLISHED', 'CLOSED', 'ARCHIVED')
+        ORDER BY a.end_at DESC, a.id DESC
+        LIMIT 10
+    </select>
+
+    <select id="selectRecentPoints" resultType="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper$PointRow">
+        SELECT id                   AS id,
+               delta                AS delta,
+               source               AS source,
+               business_effective_at AS businessEffectiveAt
+        FROM point_ledger
+        WHERE member_id = #{memberId}
+        ORDER BY business_effective_at DESC, id DESC
+        LIMIT 10
+    </select>
+
+    <!-- 学生看板排名沿用旧口径：全量 ACTIVE 学生按累计积分排，Java 侧算名次。 -->
+    <select id="selectActiveStudentPoints" resultType="io.github.dream07code.innovationspace.mapper.StudentDashboardMapper$RankRow">
+        SELECT m.id            AS id,
+               m.direction_id  AS directionId,
+               COALESCE(SUM(p.delta), 0) AS points
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+                 LEFT JOIN point_ledger p ON p.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+        GROUP BY m.id, m.direction_id
+        ORDER BY points DESC, m.id ASC
+    </select>
+
+    <select id="selectMembershipActive" resultType="boolean">
+        SELECT membership_status = 'ACTIVE'
+        FROM member
+        WHERE id = #{memberId}
+    </select>
+</mapper>

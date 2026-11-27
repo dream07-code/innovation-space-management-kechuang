@@ -1,0 +1,264 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.LeaderDashboardMapper">
+
+    <!-- 负责人数据范围：所辖方向；无授权时按空集处理（AND 1=0），一条数据都看不到。 -->
+    <sql id="leaderScope">
+        <choose>
+            <when test="scopes.size() > 0">
+                AND m.direction_id IN
+                <foreach collection="scopes" item="d" open="(" separator="," close=")">#{d}</foreach>
+            </when>
+            <otherwise>AND 1 = 0</otherwise>
+        </choose>
+    </sql>
+
+    <select id="countActiveStudents" resultType="long">
+        SELECT COUNT(*)
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countAllStudents" resultType="long">
+        SELECT COUNT(*)
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countDailySubmitted" resultType="long">
+        SELECT COUNT(*)
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND r.report_type = 'DAILY'
+          AND r.status = 'SUBMITTED'
+          AND r.first_submitted_at &gt;= #{startUtc}
+          AND r.first_submitted_at &lt; #{endUtc}
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countWeeklySubmitted" resultType="long">
+        SELECT COUNT(*)
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND r.report_type = 'WEEKLY'
+          AND r.status = 'SUBMITTED'
+          AND r.first_submitted_at &gt;= #{startUtc}
+          AND r.first_submitted_at &lt; #{endUtc}
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countTodayDaily" resultType="long">
+        SELECT COUNT(*)
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND r.report_type = 'DAILY'
+          AND r.status = 'SUBMITTED'
+          AND DATE(DATE_ADD(r.first_submitted_at, INTERVAL 8 HOUR)) = #{businessDay}
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countPendingAi" resultType="long">
+        SELECT COUNT(*)
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND r.score_status IN ('QUEUED', 'PROCESSING', 'RETRYING')
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countFailedAi" resultType="long">
+        SELECT COUNT(*)
+        FROM report_scoring_task t
+                 JOIN report r ON r.id = t.report_id
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND t.status = 'FAILED'
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countPendingReview" resultType="long">
+        SELECT COUNT(*)
+        FROM report_review rv
+                 JOIN report r ON r.id = rv.report_id
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE rv.status = 'PENDING'
+          AND u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="countPendingOj" resultType="long">
+        SELECT COUNT(*)
+        FROM assessment_submission s
+                 JOIN member m ON m.id = s.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND s.status IN ('RECEIVED', 'JUDGING')
+        <include refid="leaderScope"/>
+    </select>
+
+    <select id="sumPointsAdded" resultType="long">
+        SELECT COALESCE(SUM(CASE WHEN p.delta &gt; 0 THEN p.delta ELSE 0 END), 0)
+        FROM point_ledger p
+                 JOIN member m ON m.id = p.member_id
+                 JOIN app_user u ON u.member_id = m.id
+        WHERE u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+          AND p.business_effective_at &gt;= #{startUtc}
+          AND p.business_effective_at &lt; #{endUtc}
+        <include refid="leaderScope"/>
+    </select>
+
+    <!-- 学生明细：LEFT JOIN 让没交过报告/没有积分的学生也出现（0 值）；
+         顺带带出方向（排行预览要用，避免逐条回查方向表）。 -->
+    <select id="selectStudents" resultType="io.github.dream07code.innovationspace.mapper.LeaderDashboardMapper$LeaderStudentRow">
+        SELECT m.id                    AS id,
+               m.name                  AS name,
+               m.membership_status     AS membershipStatus,
+               m.direction_id          AS directionId,
+               d.name                  AS directionName,
+               MAX(CASE WHEN r.report_type = 'DAILY' AND r.status = 'SUBMITTED' THEN r.first_submitted_at END)   AS lastDailyAt,
+               MAX(CASE WHEN r.report_type = 'WEEKLY' AND r.status = 'SUBMITTED' THEN r.first_submitted_at END)  AS lastWeeklyAt,
+               COALESCE(SUM(CASE WHEN p.delta &gt; 0 THEN p.delta ELSE 0 END), 0) AS points
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+                 JOIN direction d ON d.id = m.direction_id
+                 LEFT JOIN report r ON r.member_id = m.id
+                 LEFT JOIN point_ledger p ON p.member_id = m.id
+        WHERE u.role = 'STUDENT'
+        <include refid="leaderScope"/>
+        GROUP BY m.id, m.name, m.membership_status, m.direction_id, d.name
+        ORDER BY points DESC, m.id ASC
+    </select>
+
+    <select id="selectTrends" resultType="io.github.dream07code.innovationspace.mapper.LeaderDashboardMapper$TrendRow">
+        SELECT business_day,
+               SUM(dailySubmitted) AS dailySubmitted,
+               SUM(dailyScored)    AS dailyScored,
+               SUM(pointsAdded)    AS pointsAdded
+        FROM (
+                 SELECT DATE(DATE_ADD(r.first_submitted_at, INTERVAL 8 HOUR)) AS business_day,
+                        COUNT(*) AS dailySubmitted,
+                        0        AS dailyScored,
+                        0        AS pointsAdded
+                 FROM report r
+                          JOIN member m ON m.id = r.member_id
+                          JOIN app_user u ON u.member_id = m.id
+                 WHERE u.role = 'STUDENT'
+                   AND m.membership_status = 'ACTIVE'
+                   AND r.report_type = 'DAILY'
+                   AND r.status = 'SUBMITTED'
+                   AND r.first_submitted_at &gt;= #{startUtc}
+                   AND r.first_submitted_at &lt; #{endUtc}
+                 <include refid="leaderScope"/>
+                 GROUP BY business_day
+                 UNION ALL
+                 SELECT DATE(DATE_ADD(t.finished_at, INTERVAL 8 HOUR)),
+                        0,
+                        COUNT(*),
+                        0
+                 FROM report_scoring_task t
+                          JOIN report r ON r.id = t.report_id
+                          JOIN member m ON m.id = r.member_id
+                          JOIN app_user u ON u.member_id = m.id
+                 WHERE u.role = 'STUDENT'
+                   AND m.membership_status = 'ACTIVE'
+                   AND t.status = 'SCORED'
+                   AND t.finished_at &gt;= #{startUtc}
+                   AND t.finished_at &lt; #{endUtc}
+                 <include refid="leaderScope"/>
+                 GROUP BY 1
+                 UNION ALL
+                 SELECT DATE(DATE_ADD(p.business_effective_at, INTERVAL 8 HOUR)),
+                        0,
+                        0,
+                        SUM(CASE WHEN p.delta &gt; 0 THEN p.delta ELSE 0 END)
+                 FROM point_ledger p
+                          JOIN member m ON m.id = p.member_id
+                          JOIN app_user u ON u.member_id = m.id
+                 WHERE u.role = 'STUDENT'
+                   AND m.membership_status = 'ACTIVE'
+                   AND p.business_effective_at &gt;= #{startUtc}
+                   AND p.business_effective_at &lt; #{endUtc}
+                 <include refid="leaderScope"/>
+                 GROUP BY 1
+             ) grouped
+        GROUP BY business_day
+    </select>
+
+    <select id="selectAttentionFailed" resultType="io.github.dream07code.innovationspace.mapper.LeaderDashboardMapper$AttentionRow">
+        SELECT m.id         AS memberId,
+               m.name       AS displayName,
+               d.name       AS directionName,
+               t.updated_at AS occurredAt,
+               'FAILED'     AS status
+        FROM report_scoring_task t
+                 JOIN report r ON r.id = t.report_id
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+                 JOIN direction d ON d.id = m.direction_id
+        WHERE t.status = 'FAILED'
+          AND u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+        <include refid="leaderScope"/>
+        ORDER BY t.updated_at DESC
+        LIMIT 10
+    </select>
+
+    <select id="selectAttentionPendingReview" resultType="io.github.dream07code.innovationspace.mapper.LeaderDashboardMapper$AttentionRow">
+        SELECT m.id          AS memberId,
+               m.name        AS displayName,
+               d.name        AS directionName,
+               rv.created_at AS occurredAt,
+               'PENDING'     AS status
+        FROM report_review rv
+                 JOIN report r ON r.id = rv.report_id
+                 JOIN member m ON m.id = r.member_id
+                 JOIN app_user u ON u.member_id = m.id
+                 JOIN direction d ON d.id = m.direction_id
+        WHERE rv.status = 'PENDING'
+          AND u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+        <include refid="leaderScope"/>
+        ORDER BY rv.created_at DESC
+        LIMIT 10
+    </select>
+
+    <select id="selectAttentionPendingOj" resultType="io.github.dream07code.innovationspace.mapper.LeaderDashboardMapper$AttentionRow">
+        SELECT m.id         AS memberId,
+               m.name       AS displayName,
+               d.name       AS directionName,
+               s.updated_at AS occurredAt,
+               s.status     AS status
+        FROM assessment_submission s
+                 JOIN member m ON m.id = s.member_id
+                 JOIN app_user u ON u.member_id = m.id
+                 JOIN direction d ON d.id = m.direction_id
+        WHERE s.status IN ('RECEIVED', 'JUDGING')
+          AND u.role = 'STUDENT'
+          AND m.membership_status = 'ACTIVE'
+        <include refid="leaderScope"/>
+        ORDER BY s.updated_at DESC
+        LIMIT 10
+    </select>
+</mapper>

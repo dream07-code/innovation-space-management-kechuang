@@ -1,61 +1,41 @@
 package io.github.dream07code.innovationspace.service.support;
 
-
 import io.github.dream07code.innovationspace.dto.DashboardRange;
-import java.sql.Timestamp;
-import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 
+/** 看板查询的时间换算与完成率计算。库内时间一律 UTC，业务日按 Asia/Shanghai 解释。 */
 public final class DashboardQuerySupport {
-  public static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
-  private DashboardQuerySupport() {}
+    public static final ZoneId BUSINESS_ZONE = ZoneId.of("Asia/Shanghai");
 
-  public static Timestamp businessStart(DashboardRange range) {
-    return Timestamp.from(range.fromInclusive().atStartOfDay(BUSINESS_ZONE).toInstant());
-  }
+    private DashboardQuerySupport() {
+    }
 
-  public static Timestamp businessEndExclusive(DashboardRange range) {
-    return Timestamp.from(range.toInclusive().plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant());
-  }
+    /** 统计窗口起点：业务日 00:00（Asia/Shanghai）对应的库内 UTC 时间。 */
+    public static LocalDateTime utcStart(DashboardRange range) {
+        return LocalDateTime.ofInstant(
+                range.fromInclusive().atStartOfDay(BUSINESS_ZONE).toInstant(), ZoneOffset.UTC);
+    }
 
-  public static Timestamp businessTodayStart(LocalDate date) {
-    return Timestamp.from(date.atStartOfDay(BUSINESS_ZONE).toInstant());
-  }
+    /** 统计窗口终点（排他）：最后一天的次日 00:00（业务时区）。 */
+    public static LocalDateTime utcEndExclusive(DashboardRange range) {
+        return LocalDateTime.ofInstant(
+                range.toInclusive().plusDays(1).atStartOfDay(BUSINESS_ZONE).toInstant(), ZoneOffset.UTC);
+    }
 
-  public static String date(Object value) {
-    if (value == null) return null;
-    return String.valueOf(value).substring(0, 10);
-  }
+    /** 库内 UTC 时间 → 业务时区的日历日。 */
+    public static LocalDate businessDate(LocalDateTime utc) {
+        return utc.toInstant(ZoneOffset.UTC).atZone(BUSINESS_ZONE).toLocalDate();
+    }
 
-  public static String time(Object value) {
-    if (value == null) return null;
-    Instant instant =
-        value instanceof Timestamp timestamp
-            ? timestamp.toInstant()
-            : value instanceof LocalDateTime local
-                ? local.toInstant(ZoneOffset.UTC)
-                : (Instant) value;
-    return instant.atZone(BUSINESS_ZONE).toOffsetDateTime().toString();
-  }
-
-  public static String id(Object value) {
-    return value == null ? null : String.valueOf(value);
-  }
-
-  public static int intValue(Object value) {
-    return value == null ? 0 : ((Number) value).intValue();
-  }
-
-  public static long longValue(Object value) {
-    return value == null ? 0L : ((Number) value).longValue();
-  }
-
-  public static double rate(long completed, long possible) {
-    if (possible <= 0) return 0D;
-    return Math.round(Math.min(1D, completed / (double) possible) * 10000D) / 100D;
-  }
+    /** 完成率：min(完成/可能, 1)，保留两位小数；可能为 0 时取 0。 */
+    public static double rate(long completed, long possible) {
+        if (possible <= 0) {
+            return 0D;
+        }
+        return Math.round(Math.min(1D, completed / (double) possible) * 10000D) / 100D;
+    }
 }
