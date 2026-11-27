@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper">
+
+    <!-- 题库分页：过滤全部下推 SQL（学生可见性、关键词、二元组模糊回退、挂题 id 过滤），
+         保证搜索与筛选作用于全库，翻页不丢结果。 -->
+    <select id="selectProblemPage" resultType="io.github.dream07code.innovationspace.entity.AssessmentProblem">
+        SELECT *
+        FROM assessment_problem
+        WHERE 1 = 1
+        <if test="ids != null and ids.size() > 0">
+            AND id IN
+            <foreach collection="ids" item="pid" open="(" separator="," close=")">#{pid}</foreach>
+        </if>
+        <choose>
+            <when test="studentMode">
+                AND status = 'PUBLISHED'
+                <choose>
+                    <when test="mine">AND owner_member_id = #{memberId}</when>
+                    <otherwise>AND (owner_member_id IS NULL OR owner_member_id = #{memberId})</otherwise>
+                </choose>
+            </when>
+            <otherwise>
+                <if test="status != null">AND status = #{status}</if>
+            </otherwise>
+        </choose>
+        <if test="difficulty != null">AND difficulty = #{difficulty}</if>
+        <if test="terms.size() > 0">
+            AND (
+            <foreach collection="terms" item="term" separator=" OR ">
+                (title LIKE CONCAT('%', #{term}, '%')
+                OR summary LIKE CONCAT('%', #{term}, '%')
+                OR tags LIKE CONCAT('%', #{term}, '%')
+                OR description LIKE CONCAT('%', #{term}, '%'))
+            </foreach>
+            )
+        </if>
+        ORDER BY id DESC
+    </select>
+</mapper>
