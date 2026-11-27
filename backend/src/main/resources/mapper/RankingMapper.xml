@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.RankingMapper">
+
+    <!-- 榜单集合：ACTIVE 学生、按姓名去重（同名多档案取积分最高者，同分取 id 小者）。
+         月度榜只累计当月窗口内的流水；总榜不筛时间。 -->
+    <sql id="scored">
+        SELECT member_id, display_name, direction_id, direction_name, points FROM (
+            SELECT per.*,
+                   ROW_NUMBER() OVER (PARTITION BY per.display_name ORDER BY per.points DESC, per.member_id ASC) AS rn
+            FROM (
+                SELECT m.id                 AS member_id,
+                       m.name               AS display_name,
+                       m.direction_id       AS direction_id,
+                       d.name               AS direction_name,
+                       COALESCE(SUM(pl.delta), 0) AS points
+                FROM member m
+                         JOIN app_user u ON u.member_id = m.id
+                         JOIN direction d ON d.id = m.direction_id
+                         LEFT JOIN point_ledger pl ON pl.member_id = m.id
+                WHERE u.role = 'STUDENT'
+                  AND m.membership_status = 'ACTIVE'
+                <if test="direction != null">AND m.direction_id = #{direction}</if>
+                <if test="fromUtc != null">
+                    AND pl.business_effective_at &gt;= #{fromUtc}
+                    AND pl.business_effective_at &lt; #{toUtc}
+                </if>
+                GROUP BY m.id, m.name, m.direction_id, d.name
+            ) per
+        ) dedup
+        WHERE rn = 1
+    </sql>
+
+    <select id="selectRankingPage" resultType="io.github.dream07code.innovationspace.vo.RankingEntryVO">
+        SELECT member_id     AS memberId,
+               display_name  AS displayName,
+               direction_id  AS directionId,
+               direction_name AS directionName,
+               points        AS points,
+               `rank`        AS `rank`
+        FROM (
+            SELECT member_id, display_name, direction_id, direction_name, points,
+                   RANK() OVER (ORDER BY points DESC) AS `rank`
+            FROM ( <include refid="scored"/> ) scored
+        ) ranked
+        ORDER BY points DESC, member_id ASC
+    </select>
+
+    <select id="countRanked" resultType="long">
+        SELECT COUNT(*) FROM ( <include refid="scored"/> ) scored
+    </select>
+
+    <select id="countAbove" resultType="long">
+        SELECT COUNT(*) FROM ( <include refid="scored"/> ) scored WHERE points &gt; #{points}
+    </select>
+</mapper>
