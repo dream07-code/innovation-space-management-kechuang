@@ -1,16 +1,34 @@
 package io.github.dream07code.innovationspace.service.impl;
-import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;
-import io.github.dream07code.innovationspace.judge.AssessmentJudgeWorker;
 
-
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.github.dream07code.innovationspace.common.api.ApiResponse;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
+import io.github.dream07code.innovationspace.common.api.PageResult;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
+import io.github.dream07code.innovationspace.entity.Assessment;
+import io.github.dream07code.innovationspace.entity.AssessmentAudit;
+import io.github.dream07code.innovationspace.entity.AssessmentItem;
+import io.github.dream07code.innovationspace.entity.AssessmentProblem;
+import io.github.dream07code.innovationspace.entity.AssessmentSubmission;
+import io.github.dream07code.innovationspace.entity.AssessmentSubmissionCode;
+import io.github.dream07code.innovationspace.entity.Member;
+import io.github.dream07code.innovationspace.entity.OjTestCaseResult;
+import io.github.dream07code.innovationspace.judge.AssessmentJudgeWorker;
+import io.github.dream07code.innovationspace.mapper.AssessmentAuditMapper;
+import io.github.dream07code.innovationspace.mapper.AssessmentItemMapper;
+import io.github.dream07code.innovationspace.mapper.AssessmentMapper;
+import io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper;
+import io.github.dream07code.innovationspace.mapper.AssessmentSubmissionCodeMapper;
+import io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper;
+import io.github.dream07code.innovationspace.mapper.MemberMapper;
+import io.github.dream07code.innovationspace.mapper.OjTestCaseResultMapper;
 import io.github.dream07code.innovationspace.security.IdempotencyService;
+import io.github.dream07code.innovationspace.security.IdempotentResponse;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
+import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
-import java.sql.Timestamp;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDateTime;
@@ -22,381 +40,479 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.json.JsonMapper;
 
+/**
+ * OJ 提交实现：代码提交（幂等）、判题结果视图、代码原文查看。
+ *
+ * <p>列表一次整行查出（提交 + 判题汇总 + 成员），逐测试点结果批量取回后按提交分组，
+ * 替代旧实现逐条回查的 N+1。
+ */
 @Service
 public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionService {
-  private static final Set<String> LANGUAGES =
-      Set.of("java", "python", "cpp", "javascript", "go", "rust");
-  private final JdbcTemplate jdbc;
-  private final IdempotencyService idem;
-  private final Clock clock;
-  private final TransactionTemplate tx;
-  private final AssessmentJudgeWorker judgeWorker;
-  private final JsonMapper json = JsonMapper.builder().build();
 
-  public AssessmentSubmissionServiceImpl(
-      JdbcTemplate jdbc,
-      IdempotencyService idem,
-      Clock clock,
-      PlatformTransactionManager manager,
-      AssessmentJudgeWorker judgeWorker) {
-    this.jdbc = jdbc;
-    this.idem = idem;
-    this.clock = clock;
-    this.tx = new TransactionTemplate(manager);
-    this.judgeWorker = judgeWorker;
-  }
+    private static final Set<String> LANGUAGES =
+            Set.of("java", "python", "cpp", "javascript", "go", "rust");
+    private static final Set<String> STATUSES =
+            Set.of("RECEIVED", "JUDGING", "JUDGED", "FAILED", "NEEDS_REVIEW");
 
-  public IdempotencyService.StoredResponse create(
-      long assessmentId, Map<String, Object> request, SessionPrincipal actor, String key) {
-    if (!"STUDENT".equals(actor.role()) || actor.memberId() == null) throw forbidden();
-    long problemId = validate(request, assessmentId, actor);
-    long[] created = new long[1];
-    var result =
-        idem.executeLegacy(
-            actor,
-            "POST",
-            "/api/v1/assessments/" + assessmentId + "/submissions",
-            key,
-            json.writeValueAsString(request),
-            () ->
-                tx.execute(
-                    status -> {
-                      Instant now = clock.instant();
-                      String code = (String) request.get("code");
-                      jdbc.update(
-                          "INSERT INTO assessment_submission(assessment_id,problem_id,member_id,language,code_locator,code_hash,status,version,submitted_at,updated_at)"
-                              + " VALUES(?,?,?,?,?,?, 'RECEIVED',1,?,?)",
-                          assessmentId,
-                          problemId,
-                          actor.memberId(),
-                          request.get("language"),
-                          "controlled-db-code",
-                          hash(code),
-                          Timestamp.from(now),
-                          Timestamp.from(now));
-                      long id = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
-                      jdbc.update(
-                          "INSERT INTO assessment_submission_code(submission_id,code_text,created_at) VALUES(?,?,?)",
-                          id,
-                          code,
-                          Timestamp.from(now));
-                      jdbc.update(
-                          "UPDATE assessment_submission SET code_locator=? WHERE id=?",
-                          "controlled-db-code:" + id,
-                          id);
-                      jdbc.update(
-                          "INSERT INTO assessment_audit(actor_user_id,action,resource_type,resource_id,summary,result,occurred_at)"
-                              + " VALUES(?,'SUBMISSION_CREATED','SUBMISSION',?, 'Submission created','SUCCESS',?)",
-                          actor.userId(),
-                          id,
-                          Timestamp.from(now));
-                      created[0] = id;
-                      return new IdempotencyService.StoredResponse(
-                          201, json.writeValueAsString(ApiResponse.success(response(id))));
-                    }));
-    if (created[0] > 0) judgeWorker.enqueue(created[0]);
-    return result;
-  }
+    private final AssessmentSubmissionMapper submissions;
+    private final AssessmentSubmissionCodeMapper codes;
+    private final AssessmentMapper assessments;
+    private final AssessmentProblemMapper problems;
+    private final AssessmentItemMapper items;
+    private final MemberMapper members;
+    private final AssessmentAuditMapper audits;
+    private final OjTestCaseResultMapper testCaseResults;
+    private final IdempotencyService idem;
+    private final Clock clock;
+    private final AssessmentJudgeWorker judgeWorker;
+    private final JsonMapper json = JsonMapper.builder().build();
 
-  public Map<String, Object> get(long id, SessionPrincipal actor) {
-    var row = row(id);
-    requireVisible(actor, row);
-    var out = response(id);
-    if (out.get("judgeResult") instanceof Map<?, ?> judge) {
-      @SuppressWarnings("unchecked")
-      var result = (Map<String, Object>) judge;
-      var sample = sampleCase(id);
-      if (sample != null) result.put("sampleCase", sample);
+    public AssessmentSubmissionServiceImpl(
+            AssessmentSubmissionMapper submissions,
+            AssessmentSubmissionCodeMapper codes,
+            AssessmentMapper assessments,
+            AssessmentProblemMapper problems,
+            AssessmentItemMapper items,
+            MemberMapper members,
+            AssessmentAuditMapper audits,
+            OjTestCaseResultMapper testCaseResults,
+            IdempotencyService idem,
+            Clock clock,
+            AssessmentJudgeWorker judgeWorker) {
+        this.submissions = submissions;
+        this.codes = codes;
+        this.assessments = assessments;
+        this.problems = problems;
+        this.items = items;
+        this.members = members;
+        this.audits = audits;
+        this.testCaseResults = testCaseResults;
+        this.idem = idem;
+        this.clock = clock;
+        this.judgeWorker = judgeWorker;
     }
-    return out;
-  }
 
-  public Map<String, Object> list(
-      SessionPrincipal actor,
-      int page,
-      int size,
-      String assessmentValue,
-      String problemValue,
-      String memberValue,
-      String status,
-      String language) {
-    if (page < 1 || size < 1 || size > 200) throw bad();
-    if (language != null && !LANGUAGES.contains(language)) throw bad();
-    Long assessmentId = assessmentValue == null ? null : parseId(assessmentValue);
-    Long problemId = problemValue == null ? null : parseId(problemValue);
-    Long memberId = memberValue == null ? null : parseId(memberValue);
-    if (status != null && !Set.of("RECEIVED", "JUDGING", "JUDGED", "FAILED", "NEEDS_REVIEW").contains(status))
-      throw bad();
-    var args = new ArrayList<Object>();
-    var where = new StringBuilder(" WHERE 1=1");
-    if ("STUDENT".equals(actor.role())) {
-      where.append(" AND s.member_id=?");
-      args.add(actor.memberId());
-    } else if ("DIRECTION_LEADER".equals(actor.role())) {
-      if (actor.managedDirectionIds().isEmpty()) where.append(" AND 1=0");
-      else {
-        where.append(" AND a.direction_id IN (")
-            .append(String.join(",", java.util.Collections.nCopies(actor.managedDirectionIds().size(), "?")))
-            .append(")");
-        args.addAll(actor.managedDirectionIds());
-      }
-    } else if (!"COLLEGE_ADMIN".equals(actor.role())) throw forbidden();
-    if (assessmentId != null) {
-      where.append(" AND s.assessment_id=?");
-      args.add(assessmentId);
+    @Override
+    public IdempotentResponse<Map<String, Object>> create(
+            long assessmentId, Map<String, Object> request, SessionPrincipal actor, String key) {
+        if (!"STUDENT".equals(actor.role()) || actor.memberId() == null) {
+            throw forbidden();
+        }
+        long problemId = validate(request, assessmentId, actor);
+        long[] created = new long[1];
+        var result =
+                idem.execute(
+                        actor,
+                        "POST",
+                        "/api/v1/assessments/" + assessmentId + "/submissions",
+                        key,
+                        request,
+                        () -> {
+                            LocalDateTime now = nowUtc();
+                            var submission = new AssessmentSubmission();
+                            submission.setAssessmentId(assessmentId);
+                            submission.setProblemId(problemId);
+                            submission.setMemberId(actor.memberId());
+                            submission.setLanguage((String) request.get("language"));
+                            submission.setCodeLocator("controlled-db-code");
+                            submission.setCodeHash(hash((String) request.get("code")));
+                            submission.setStatus("RECEIVED");
+                            submission.setVersion(1L);
+                            submission.setSubmittedAt(now);
+                            submission.setUpdatedAt(now);
+                            submissions.insert(submission); // MP 回填 AUTO 主键
+                            long id = submission.getId();
+                            var codeRow = new AssessmentSubmissionCode();
+                            codeRow.setSubmissionId(id);
+                            codeRow.setCodeText((String) request.get("code"));
+                            codeRow.setCreatedAt(now);
+                            codes.insert(codeRow);
+                            submissions.update(
+                                    null,
+                                    Wrappers.<AssessmentSubmission>lambdaUpdate()
+                                            .set(AssessmentSubmission::getCodeLocator, "controlled-db-code:" + id)
+                                            .eq(AssessmentSubmission::getId, id));
+                            audit(actor.userId(), "SUBMISSION_CREATED", id, "Submission created");
+                            created[0] = id;
+                            return IdempotentResponse.of(201, ApiResponse.success(response(id)));
+                        });
+        if (created[0] > 0) {
+            judgeWorker.enqueue(created[0]);
+        }
+        return result;
     }
-    if (problemId != null) {
-      where.append(" AND s.problem_id=?");
-      args.add(problemId);
+
+    @Override
+    public Map<String, Object> get(long id, SessionPrincipal actor) {
+        var row = submissionDirection(id);
+        requireVisible(actor, row);
+        var out = response(id);
+        if (out.get("judgeResult") instanceof Map<?, ?> judge) {
+            @SuppressWarnings("unchecked")
+            var result = (Map<String, Object>) judge;
+            var sample = sampleCase(id);
+            if (sample != null) {
+                result.put("sampleCase", sample);
+            }
+        }
+        return out;
     }
-    if (memberId != null) {
-      where.append(" AND s.member_id=?");
-      args.add(memberId);
+
+    @Override
+    public PageResult<Map<String, Object>> list(
+            SessionPrincipal actor,
+            int page,
+            int size,
+            String assessmentValue,
+            String problemValue,
+            String memberValue,
+            String status,
+            String language) {
+        if (page < 1 || size < 1 || size > 200) {
+            throw bad();
+        }
+        if (language != null && !LANGUAGES.contains(language)) {
+            throw bad();
+        }
+        Long assessmentId = assessmentValue == null ? null : parseId(assessmentValue);
+        Long problemId = problemValue == null ? null : parseId(problemValue);
+        Long memberId = memberValue == null ? null : parseId(memberValue);
+        if (status != null && !STATUSES.contains(status)) {
+            throw bad();
+        }
+        String role = actor.role();
+        if (!"STUDENT".equals(role) && !"DIRECTION_LEADER".equals(role) && !"COLLEGE_ADMIN".equals(role)) {
+            throw forbidden();
+        }
+        var result =
+                submissions.selectSubmissionPage(
+                        Page.of(page, size),
+                        role,
+                        "STUDENT".equals(role) ? actor.memberId() : null,
+                        "DIRECTION_LEADER".equals(role) ? actor.managedDirectionIds() : null,
+                        assessmentId,
+                        problemId,
+                        memberId,
+                        status,
+                        language);
+        var ids = new ArrayList<Long>();
+        for (var row : result.getRecords()) {
+            ids.add(row.id());
+        }
+        var resultsBySubmission = testCaseResultsByIds(ids);
+        var items = new ArrayList<Map<String, Object>>();
+        for (var row : result.getRecords()) {
+            items.add(responseOf(row, resultsBySubmission.getOrDefault(row.id(), List.of())));
+        }
+        return PageResult.of(items, page, size, result.getTotal());
     }
-    if (status != null) {
-      where.append(" AND s.status=?");
-      args.add(status);
+
+    @Override
+    public Map<String, Object> code(long id, SessionPrincipal actor) {
+        var row = submissionDirection(id);
+        requireVisible(actor, row);
+        var codeRow = codes.selectById(id);
+        if (codeRow == null) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        boolean owner =
+                "STUDENT".equals(actor.role())
+                        && actor.memberId() != null
+                        && row.memberId() != null
+                        && actor.memberId().longValue() == row.memberId();
+        if (!owner) {
+            audit(actor.userId(), "SUBMISSION_CODE_VIEWED", id, "Submission code viewed");
+        }
+        var out = new LinkedHashMap<String, Object>();
+        out.put("submissionId", String.valueOf(id));
+        out.put("language", row.language());
+        out.put("code", String.valueOf(codeRow.getCodeText()));
+        return out;
     }
-    if (language != null) {
-      where.append(" AND s.language=?");
-      args.add(language);
+
+    // ---- 校验 ------------------------------------------------------------
+
+    private long validate(Map<String, Object> request, long assessmentId, SessionPrincipal actor) {
+        if (request == null || !Set.of("problemId", "language", "code").equals(request.keySet())) {
+            throw bad();
+        }
+        long problemId = parseId(request.get("problemId"));
+        String language = request.get("language") instanceof String value ? value : null;
+        if (language == null || !LANGUAGES.contains(language)) {
+            throw bad();
+        }
+        if (!(request.get("code") instanceof String code) || code.isBlank() || code.length() > 200000) {
+            throw bad();
+        }
+        var assessment = assessments.selectById(assessmentId);
+        if (assessment == null) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        // 方向不符仍按不存在处理（404），不泄露其他方向的考核。
+        if (!"COLLEGE_ADMIN".equals(actor.role())
+                && !memberDirection(actor.memberId()).equals(assessment.getDirectionId())) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        Instant now = clock.instant();
+        String status = assessment.getStatus();
+        // 已关闭 / 已归档，或已发布但过了截止时间：明确告诉学生「考核已关闭」，不要笼统报「资源不存在」。
+        // 草稿状态的考核对学员一律当作不存在，不因日期已过就暴露它存在。
+        boolean closed =
+                Set.of("CLOSED", "ARCHIVED").contains(status)
+                        || ("PUBLISHED".equals(status) && now.isAfter(toInstant(assessment.getEndAt())));
+        if (closed) {
+            throw new ApiException(409, ErrorCode.ASSESSMENT_CLOSED, "status=" + status);
+        }
+        // 草稿、以及已发布但还没到开始时间：维持原来的 404 口径，本次不动。
+        if (!"PUBLISHED".equals(status) || now.isBefore(toInstant(assessment.getStartAt()))) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        if (!languageList(assessment.getAllowedLanguages()).contains(language)) {
+            throw bad();
+        }
+        Long attached =
+                items.selectCount(
+                        Wrappers.<AssessmentItem>lambdaQuery()
+                                .eq(AssessmentItem::getAssessmentId, assessmentId)
+                                .eq(AssessmentItem::getProblemId, problemId)
+                                .eq(AssessmentItem::getItemType, "PROGRAM"));
+        if (attached == null || attached == 0) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        var problem = problems.selectById(problemId);
+        if (problem == null) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        if (!languageList(problem.getAllowedLanguages()).contains(language)) {
+            throw bad();
+        }
+        return problemId;
     }
-    String from = " FROM assessment_submission s JOIN assessment a ON a.id=s.assessment_id" + where;
-    List<Long> ids =
-        jdbc.queryForList(
-            "SELECT s.id" + from + " ORDER BY s.submitted_at DESC,s.id DESC LIMIT ? OFFSET ?",
-            Long.class,
-            append(args, size, (page - 1) * size));
-    var items = new ArrayList<Map<String, Object>>();
-    for (Long id : ids) items.add(response(id));
-    Long total = jdbc.queryForObject("SELECT COUNT(*)" + from, Long.class, args.toArray());
-    return Map.of("items", items, "page", page, "size", size, "total", total);
-  }
 
-  private long validate(Map<String, Object> request, long assessmentId, SessionPrincipal actor) {
-    if (request == null || !Set.of("problemId", "language", "code").equals(request.keySet())) throw bad();
-    long problemId = parseId(request.get("problemId"));
-    String language = request.get("language") instanceof String value ? value : null;
-    if (language == null || !LANGUAGES.contains(language)) throw bad();
-    if (!(request.get("code") instanceof String code) || code.isBlank() || code.length() > 200000) throw bad();
-    var assessments = jdbc.queryForList("SELECT * FROM assessment WHERE id=?", assessmentId);
-    if (assessments.isEmpty()) throw new ApiException(404, ErrorCode.NOT_FOUND);
-    var assessment = assessments.getFirst();
-    // 方向不符仍按不存在处理（404），不泄露其他方向的考核。
-    if (!"COLLEGE_ADMIN".equals(actor.role())
-        && !memberDirection(actor.memberId()).equals(((Number) assessment.get("direction_id")).longValue()))
-      throw new ApiException(404, ErrorCode.NOT_FOUND);
-    Instant now = clock.instant();
-    String status = String.valueOf(assessment.get("status"));
-    // 已关闭 / 已归档，或已发布但过了截止时间：明确告诉学生「考核已关闭」，不要笼统报「资源不存在」。
-    // 草稿状态的考核对学员一律当作不存在，不因日期已过就暴露它存在。
-    boolean closed =
-        Set.of("CLOSED", "ARCHIVED").contains(status)
-            || ("PUBLISHED".equals(status) && now.isAfter(instant(assessment.get("end_at"))));
-    if (closed) throw new ApiException(409, ErrorCode.ASSESSMENT_CLOSED, "status=" + status);
-    // 草稿、以及已发布但还没到开始时间：维持原来的 404 口径，本次不动。
-    if (!"PUBLISHED".equals(status) || now.isBefore(instant(assessment.get("start_at"))))
-      throw new ApiException(404, ErrorCode.NOT_FOUND);
-    if (!languageList(assessment.get("allowed_languages")).contains(language)) throw bad();
-    var problems =
-        jdbc.queryForList(
-            "SELECT p.* FROM assessment_problem p JOIN assessment_item i ON i.problem_id=p.id"
-                + " WHERE i.assessment_id=? AND i.problem_id=? AND i.item_type='PROGRAM'",
-            assessmentId,
-            problemId);
-    if (problems.isEmpty()) throw new ApiException(404, ErrorCode.NOT_FOUND);
-    if (!languageList(problems.getFirst().get("allowed_languages")).contains(language)) throw bad();
-    return problemId;
-  }
-
-  public Map<String, Object> code(long id, SessionPrincipal actor) {
-    var row = row(id);
-    requireVisible(actor, row);
-    var rows =
-        jdbc.queryForList(
-            "SELECT code_text FROM assessment_submission_code WHERE submission_id=?", id);
-    if (rows.isEmpty()) throw new ApiException(404, ErrorCode.NOT_FOUND);
-    boolean owner =
-        "STUDENT".equals(actor.role())
-            && actor.memberId() != null
-            && actor.memberId() == ((Number) row.get("member_id")).longValue();
-    if (!owner)
-      jdbc.update(
-          "INSERT INTO assessment_audit(actor_user_id,action,resource_type,resource_id,summary,result,occurred_at)"
-              + " VALUES(?,'SUBMISSION_CODE_VIEWED','SUBMISSION',?,'Submission code viewed','SUCCESS',?)",
-          actor.userId(),
-          id,
-          Timestamp.from(clock.instant()));
-    var out = new LinkedHashMap<String, Object>();
-    out.put("submissionId", String.valueOf(id));
-    out.put("language", row.get("language"));
-    out.put("code", String.valueOf(rows.getFirst().get("code_text")));
-    return out;
-  }
-
-  /**
-   * 给学生一个参考测试点：优先从失败用例里按提交号稳定挑选一个，
-   * 全部通过时退回随机一个；只返回截断后的输入、实际输出和期望输出。
-   */
-  private Map<String, Object> sampleCase(long submissionId) {
-    var rows =
-        jdbc.queryForList(
-            "SELECT position,verdict,input_preview,actual_output,expected_output"
-                + " FROM oj_test_case_result WHERE submission_id=? ORDER BY position",
-            submissionId);
-    if (rows.isEmpty()) return null;
-    var failed = new ArrayList<Map<String, Object>>();
-    for (var row : rows) if (!"ACCEPTED".equals(row.get("verdict"))) failed.add(row);
-    var pool = failed.isEmpty() ? rows : failed;
-    int index = (int) Math.floorMod(submissionId * 31L + 7, pool.size());
-    var row = pool.get(index);
-    var out = new LinkedHashMap<String, Object>();
-    out.put("position", row.get("position"));
-    out.put("verdict", row.get("verdict"));
-    out.put("input", row.get("input_preview"));
-    out.put("actualOutput", row.get("actual_output"));
-    out.put("expectedOutput", row.get("expected_output"));
-    return out;
-  }
-
-  private Map<String, Object> response(long id) {
-    var rows =
-        jdbc.queryForList(
-            "SELECT s.*,r.verdict,r.passed_test_cases,r.total_test_cases,r.time_ms,r.memory_kb,r.safe_error,r.created_at AS judged_at,"
-                + "m.name AS member_name,m.student_no AS member_student_no"
-                + " FROM assessment_submission s LEFT JOIN oj_judge_result r ON r.submission_id=s.id"
-                + " LEFT JOIN member m ON m.id=s.member_id WHERE s.id=?",
-            id);
-    if (rows.isEmpty()) throw new ApiException(404, ErrorCode.NOT_FOUND);
-    var row = rows.getFirst();
-    var out = new LinkedHashMap<String, Object>();
-    out.put("id", String.valueOf(row.get("id")));
-    out.put("assessmentId", String.valueOf(row.get("assessment_id")));
-    out.put("problemId", String.valueOf(row.get("problem_id")));
-    out.put("memberId", String.valueOf(row.get("member_id")));
-    out.put("memberName", row.get("member_name"));
-    out.put("memberStudentNo", row.get("member_student_no"));
-    out.put("language", row.get("language"));
-    out.put("status", row.get("status"));
-    out.put("codeHash", hex((byte[]) row.get("code_hash")));
-    out.put("version", row.get("version"));
-    out.put("submittedAt", time(row.get("submitted_at")));
-    out.put("judgedAt", row.get("judged_at") == null ? null : time(row.get("judged_at")));
-    if (row.get("verdict") != null) {
-      var judge = new LinkedHashMap<String, Object>();
-      judge.put("verdict", row.get("verdict"));
-      judge.put("passedTestCases", row.get("passed_test_cases"));
-      judge.put("totalTestCases", row.get("total_test_cases"));
-      judge.put("timeMs", row.get("time_ms"));
-      judge.put("memoryKb", row.get("memory_kb"));
-      judge.put("safeError", row.get("safe_error"));
-      judge.put("testCaseResults", testCaseResults(id));
-      out.put("judgeResult", judge);
+    private Long memberDirection(Long memberId) {
+        if (memberId == null) {
+            throw forbidden();
+        }
+        var member = members.selectById(memberId);
+        // 成员在册才能走到这里；无行时与旧实现的查询异常一样按运行时错误上抛。
+        return member.getDirectionId();
     }
-    return out;
-  }
 
-  private List<Map<String, Object>> testCaseResults(long submissionId) {
-    var rows =
-        jdbc.queryForList(
-            "SELECT position,verdict,time_ms,memory_kb,safe_error FROM oj_test_case_result"
-                + " WHERE submission_id=? ORDER BY position",
-            submissionId);
-    var results = new ArrayList<Map<String, Object>>();
-    for (var row : rows) {
-      var result = new LinkedHashMap<String, Object>();
-      result.put("position", row.get("position"));
-      result.put("verdict", row.get("verdict"));
-      result.put("timeMs", row.get("time_ms"));
-      result.put("memoryKb", row.get("memory_kb"));
-      result.put("safeError", row.get("safe_error"));
-      results.add(result);
+    // ---- 视图装配 --------------------------------------------------------
+
+    private Map<String, Object> response(long id) {
+        var row = submissions.selectSubmissionDetail(id);
+        if (row == null) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        return responseOf(row, testCaseResultsOf(id));
     }
-    return results;
-  }
 
-  private Map<String, Object> row(long id) {
-    var rows = jdbc.queryForList("SELECT s.*,a.direction_id FROM assessment_submission s JOIN assessment a ON a.id=s.assessment_id WHERE s.id=?", id);
-    if (rows.isEmpty()) throw new ApiException(404, ErrorCode.NOT_FOUND);
-    return rows.getFirst();
-  }
-
-  private void requireVisible(SessionPrincipal actor, Map<String, Object> row) {
-    long memberId = row.get("member_id") == null ? 0 : ((Number) row.get("member_id")).longValue();
-    long directionId = ((Number) row.get("direction_id")).longValue();
-    if ("COLLEGE_ADMIN".equals(actor.role())) return;
-    if ("STUDENT".equals(actor.role()) && actor.memberId() != null && actor.memberId() == memberId) return;
-    if ("DIRECTION_LEADER".equals(actor.role()) && actor.managedDirectionIds().contains(directionId)) return;
-    throw new ApiException(404, ErrorCode.NOT_FOUND);
-  }
-
-  private Long memberDirection(Long memberId) {
-    if (memberId == null) throw forbidden();
-    return jdbc.queryForObject("SELECT direction_id FROM member WHERE id=?", Long.class, memberId);
-  }
-
-  @SuppressWarnings("unchecked")
-  private static List<String> languageList(Object value) {
-    if (!(value instanceof String text)) return List.of();
-    try {
-      return JsonMapper.builder().build().readValue(text, List.class);
-    } catch (RuntimeException error) {
-      return List.of();
+    private Map<String, Object> responseOf(
+            AssessmentSubmissionMapper.SubmissionListRow row,
+            List<AssessmentSubmissionMapper.TestCaseResultRow> caseResults) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("id", String.valueOf(row.id()));
+        out.put("assessmentId", String.valueOf(row.assessmentId()));
+        out.put("problemId", String.valueOf(row.problemId()));
+        out.put("memberId", String.valueOf(row.memberId()));
+        out.put("memberName", row.memberName());
+        out.put("memberStudentNo", row.memberStudentNo());
+        out.put("language", row.language());
+        out.put("status", row.status());
+        out.put("codeHash", hex(row.codeHash()));
+        out.put("version", row.version());
+        out.put("submittedAt", time(row.submittedAt()));
+        out.put("judgedAt", row.judgedAt() == null ? null : time(row.judgedAt()));
+        if (row.verdict() != null) {
+            var judge = new LinkedHashMap<String, Object>();
+            judge.put("verdict", row.verdict());
+            judge.put("passedTestCases", row.passedTestCases());
+            judge.put("totalTestCases", row.totalTestCases());
+            judge.put("timeMs", row.timeMs());
+            judge.put("memoryKb", row.memoryKb());
+            judge.put("safeError", row.safeError());
+            judge.put("testCaseResults", caseResultMaps(caseResults));
+            out.put("judgeResult", judge);
+        }
+        return out;
     }
-  }
 
-  private static Object[] append(List<Object> args, Object... extra) {
-    Object[] result = new Object[args.size() + extra.length];
-    for (int i = 0; i < args.size(); i++) result[i] = args.get(i);
-    for (int i = 0; i < extra.length; i++) result[args.size() + i] = extra[i];
-    return result;
-  }
-
-  private static long parseId(Object value) {
-    if (!(value instanceof String text) || !text.matches("[1-9][0-9]{0,18}")) throw bad();
-    try {
-      return Long.parseLong(text);
-    } catch (NumberFormatException error) {
-      throw bad();
+    private List<Map<String, Object>> caseResultMaps(
+            List<AssessmentSubmissionMapper.TestCaseResultRow> rows) {
+        var results = new ArrayList<Map<String, Object>>();
+        for (var row : rows) {
+            var result = new LinkedHashMap<String, Object>();
+            result.put("position", row.position());
+            result.put("verdict", row.verdict());
+            result.put("timeMs", row.timeMs());
+            result.put("memoryKb", row.memoryKb());
+            result.put("safeError", row.safeError());
+            results.add(result);
+        }
+        return results;
     }
-  }
 
-  private static byte[] hash(String code) {
-    try {
-      return MessageDigest.getInstance("SHA-256").digest(code.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-    } catch (NoSuchAlgorithmException error) {
-      throw new IllegalStateException(error);
+    private List<AssessmentSubmissionMapper.TestCaseResultRow> testCaseResultsOf(long submissionId) {
+        var rows = new ArrayList<AssessmentSubmissionMapper.TestCaseResultRow>();
+        for (var row :
+                testCaseResults.selectList(
+                        Wrappers.<OjTestCaseResult>lambdaQuery()
+                                .eq(OjTestCaseResult::getSubmissionId, submissionId)
+                                .orderByAsc(OjTestCaseResult::getPosition))) {
+            rows.add(
+                    new AssessmentSubmissionMapper.TestCaseResultRow(
+                            row.getSubmissionId(),
+                            row.getPosition(),
+                            row.getVerdict(),
+                            row.getTimeMs(),
+                            row.getMemoryKb(),
+                            row.getSafeError()));
+        }
+        return rows;
     }
-  }
 
-  private static String hex(byte[] value) {
-    return value == null ? null : HexFormat.of().formatHex(value);
-  }
+    private Map<Long, List<AssessmentSubmissionMapper.TestCaseResultRow>> testCaseResultsByIds(
+            List<Long> submissionIds) {
+        var out = new LinkedHashMap<Long, List<AssessmentSubmissionMapper.TestCaseResultRow>>();
+        if (submissionIds.isEmpty()) {
+            return out;
+        }
+        for (var row : submissions.selectTestCaseResults(submissionIds)) {
+            out.computeIfAbsent(row.submissionId(), ignored -> new ArrayList<>()).add(row);
+        }
+        return out;
+    }
 
-  /** 库里时间列按 UTC 存，JDBC 取出来可能是 Timestamp 或 LocalDateTime，统一转 Instant。 */
-  private static Instant instant(Object value) {
-    return value instanceof Timestamp timestamp
-        ? timestamp.toInstant()
-        : value instanceof LocalDateTime local
-            ? local.toInstant(ZoneOffset.UTC)
-            : (Instant) value;
-  }
+    /**
+     * 给学生一个参考测试点：优先从失败用例里按提交号稳定挑选一个，
+     * 全部通过时退回随机一个；只返回截断后的输入、实际输出和期望输出。
+     */
+    private Map<String, Object> sampleCase(long submissionId) {
+        var rows =
+                testCaseResults.selectList(
+                        Wrappers.<OjTestCaseResult>lambdaQuery()
+                                .eq(OjTestCaseResult::getSubmissionId, submissionId)
+                                .orderByAsc(OjTestCaseResult::getPosition));
+        if (rows.isEmpty()) {
+            return null;
+        }
+        var failed = new ArrayList<OjTestCaseResult>();
+        for (var row : rows) {
+            if (!"ACCEPTED".equals(row.getVerdict())) {
+                failed.add(row);
+            }
+        }
+        var pool = failed.isEmpty() ? rows : failed;
+        int index = (int) Math.floorMod(submissionId * 31L + 7, pool.size());
+        var row = pool.get(index);
+        var out = new LinkedHashMap<String, Object>();
+        out.put("position", row.getPosition());
+        out.put("verdict", row.getVerdict());
+        out.put("input", row.getInputPreview());
+        out.put("actualOutput", row.getActualOutput());
+        out.put("expectedOutput", row.getExpectedOutput());
+        return out;
+    }
 
-  private static String time(Object value) {
-    return instant(value).atZone(ZoneId.of("Asia/Shanghai")).toOffsetDateTime().toString();
-  }
+    // ---- 访问控制 --------------------------------------------------------
 
-  private static ApiException bad() {
-    return new ApiException(400, ErrorCode.INVALID_REQUEST);
-  }
+    private AssessmentSubmissionMapper.SubmissionDirectionRow submissionDirection(long id) {
+        var row = submissions.selectSubmissionDirection(id);
+        if (row == null) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        return row;
+    }
 
-  private static ApiException forbidden() {
-    return new ApiException(403, ErrorCode.FORBIDDEN);
-  }
+    private void requireVisible(SessionPrincipal actor, AssessmentSubmissionMapper.SubmissionDirectionRow row) {
+        long memberId = row.memberId() == null ? 0 : row.memberId();
+        long directionId = row.directionId();
+        if ("COLLEGE_ADMIN".equals(actor.role())) {
+            return;
+        }
+        if ("STUDENT".equals(actor.role()) && actor.memberId() != null && actor.memberId() == memberId) {
+            return;
+        }
+        if ("DIRECTION_LEADER".equals(actor.role()) && actor.managedDirectionIds().contains(directionId)) {
+            return;
+        }
+        throw new ApiException(404, ErrorCode.NOT_FOUND);
+    }
+
+    // ---- 审计与通用 ------------------------------------------------------
+
+    private void audit(long actorUserId, String action, long resourceId, String summary) {
+        var row = new AssessmentAudit();
+        row.setActorUserId(actorUserId);
+        row.setAction(action);
+        row.setResourceType("SUBMISSION");
+        row.setResourceId(resourceId);
+        row.setSummary(summary);
+        row.setResult("SUCCESS");
+        row.setOccurredAt(nowUtc());
+        audits.insert(row);
+    }
+
+    private LocalDateTime nowUtc() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> languageList(String value) {
+        if (value == null) {
+            return List.of();
+        }
+        try {
+            return JsonMapper.builder().build().readValue(value, List.class);
+        } catch (RuntimeException error) {
+            return List.of();
+        }
+    }
+
+    private static long parseId(Object value) {
+        if (!(value instanceof String text) || !text.matches("[1-9][0-9]{0,18}")) {
+            throw bad();
+        }
+        try {
+            return Long.parseLong(text);
+        } catch (NumberFormatException error) {
+            throw bad();
+        }
+    }
+
+    private static byte[] hash(String code) {
+        try {
+            return MessageDigest.getInstance("SHA-256")
+                    .digest(code.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        } catch (NoSuchAlgorithmException error) {
+            throw new IllegalStateException(error);
+        }
+    }
+
+    private static String hex(byte[] value) {
+        return value == null ? null : HexFormat.of().formatHex(value);
+    }
+
+    private static Instant toInstant(LocalDateTime value) {
+        return value.toInstant(ZoneOffset.UTC);
+    }
+
+    private String time(LocalDateTime value) {
+        return value.toInstant(ZoneOffset.UTC)
+                .atZone(ZoneId.of("Asia/Shanghai"))
+                .toOffsetDateTime()
+                .toString();
+    }
+
+    private static ApiException bad() {
+        return new ApiException(400, ErrorCode.INVALID_REQUEST);
+    }
+
+    private static ApiException forbidden() {
+        return new ApiException(403, ErrorCode.FORBIDDEN);
+    }
 }

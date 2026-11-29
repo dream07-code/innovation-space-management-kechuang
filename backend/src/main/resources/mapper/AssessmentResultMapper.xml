@@ -1,0 +1,179 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AssessmentResultMapper">
+
+    <!-- 成绩明细分页的 submission_id：按提交时间倒序、同刻按 id 倒序。 -->
+    <select id="selectResultSubmissionIds" resultType="java.lang.Long">
+        SELECT r.submission_id
+        FROM assessment_result r
+                 JOIN assessment_submission s ON s.id = r.submission_id
+        WHERE s.assessment_id = #{assessmentId}
+        <if test="memberId != null">AND s.member_id = #{memberId}</if>
+        ORDER BY s.submitted_at DESC, s.id DESC
+    </select>
+
+    <!-- 单条成绩明细（联提交与成员）。 -->
+    <select id="selectResultDetail" resultType="io.github.dream07code.innovationspace.mapper.AssessmentResultMapper$ResultDetailRow">
+        SELECT r.submission_id      AS submissionId,
+               s.assessment_id      AS assessmentId,
+               s.problem_id         AS problemId,
+               s.member_id          AS memberId,
+               m.name               AS memberName,
+               m.student_no         AS memberStudentNo,
+               r.technical_verdict  AS technicalVerdict,
+               r.passed_test_cases  AS passedTestCases,
+               r.total_test_cases   AS totalTestCases,
+               r.time_ms            AS timeMs,
+               r.memory_kb          AS memoryKb,
+               r.auto_score         AS autoScore,
+               r.human_score        AS humanScore,
+               r.final_score        AS finalScore,
+               r.score_source       AS scoreSource,
+               r.result_status      AS resultStatus,
+               r.published_at       AS publishedAt
+        FROM assessment_result r
+                 JOIN assessment_submission s ON s.id = r.submission_id
+                 LEFT JOIN member m ON m.id = s.member_id
+        WHERE r.submission_id = #{submissionId}
+    </select>
+
+    <!-- 条目聚合：题数与满分（混合条目表）。 -->
+    <select id="selectItemAggregate" resultType="io.github.dream07code.innovationspace.mapper.AssessmentResultMapper$ItemAggRow">
+        SELECT COUNT(*)              AS itemCount,
+               COALESCE(SUM(score), 0) AS maxScore
+        FROM assessment_item
+        WHERE assessment_id = #{assessmentId}
+    </select>
+
+    <!-- 已判分客观题明细数按成员分组（completedCount 用）。 -->
+    <select id="selectGradedQuizCounts" resultType="io.github.dream07code.innovationspace.mapper.AssessmentResultMapper$GradedQuizCountRow">
+        SELECT s.member_id       AS memberId,
+               COUNT(d.position) AS gradedQuiz
+        FROM assessment_answer_sheet s
+                 LEFT JOIN assessment_answer_sheet_item d ON d.sheet_id = s.id
+        WHERE s.assessment_id = #{assessmentId}
+          AND s.status = 'SUBMITTED'
+          AND s.graded_at IS NOT NULL
+        GROUP BY s.member_id
+    </select>
+
+    <!-- 按成员汇总：程序题取每人每题最后一次提交；客观题得分取答题卡 total_score。
+         口径与旧实现逐字一致（窗口 + LEFT JOIN + 分数合计排序）。 -->
+    <select id="selectMemberScoreRows" resultType="io.github.dream07code.innovationspace.mapper.AssessmentResultMapper$MemberScoreRow">
+        WITH latest AS (
+            SELECT s.id AS submission_id, s.member_id, s.problem_id,
+                   ROW_NUMBER() OVER (PARTITION BY s.member_id, s.problem_id
+                       ORDER BY s.submitted_at DESC, s.id DESC) AS rn
+            FROM assessment_submission s
+            WHERE s.assessment_id = #{assessmentId}
+        )
+        SELECT m.id          AS memberId,
+               m.name        AS memberName,
+               m.student_no  AS studentNo,
+               COUNT(l.submission_id) AS answered,
+               COALESCE(SUM(CASE WHEN r.result_status = 'COMPLETE' THEN 1 ELSE 0 END), 0) AS completed,
+               COALESCE(SUM(r.final_score), 0) AS programScore,
+               sh.answers      AS sheetAnswers,
+               sh.total_score  AS sheetScore,
+               sh.status       AS sheetStatus,
+               sh.submitted_at AS sheetSubmittedAt,
+               MAX(s.submitted_at) AS lastProgramAt
+        FROM member m
+                 LEFT JOIN latest l ON l.member_id = m.id AND l.rn = 1
+                 LEFT JOIN assessment_submission s ON s.id = l.submission_id
+                 LEFT JOIN assessment_result r ON r.submission_id = l.submission_id
+                 LEFT JOIN assessment_answer_sheet sh ON sh.assessment_id = #{assessmentId} AND sh.member_id = m.id
+        WHERE m.direction_id = #{directionId} AND m.membership_status = 'ACTIVE'
+        <if test="selfMemberId != null">AND m.id = #{selfMemberId}</if>
+        GROUP BY m.id, m.name, m.student_no, sh.answers, sh.total_score, sh.status, sh.submitted_at
+        ORDER BY (COALESCE(SUM(r.final_score), 0) + COALESCE(sh.total_score, 0)) DESC, student_no ASC, m.id ASC
+        LIMIT #{size} OFFSET #{offset}
+    </select>
+
+    <!-- 汇总分页的总人数（member 口径与明细查询一致）。 -->
+    <select id="countScoreMembers" resultType="long">
+        SELECT COUNT(*)
+        FROM member m
+        WHERE m.direction_id = #{directionId} AND m.membership_status = 'ACTIVE'
+        <if test="selfMemberId != null">AND m.id = #{selfMemberId}</if>
+    </select>
+
+    <!-- 积分结算：每人的最终总分（最新一次提交 final_score 之和 + 答题卡 total_score）。 -->
+    <select id="selectMemberTotals" resultType="io.github.dream07code.innovationspace.mapper.AssessmentResultMapper$MemberTotalRow">
+        WITH latest AS (
+            SELECT s.member_id, s.id AS submission_id,
+                   ROW_NUMBER() OVER (PARTITION BY s.member_id ORDER BY s.submitted_at DESC, s.id DESC) rn
+            FROM assessment_submission s
+            WHERE s.assessment_id = #{assessmentId}
+        )
+        SELECT m.id AS memberId,
+               COALESCE(SUM(CASE WHEN l.rn = 1 THEN r.final_score END), 0)
+                   + COALESCE(MAX(sh.total_score), 0) AS total
+        FROM member m
+                 JOIN app_user u ON u.member_id = m.id
+                 LEFT JOIN latest l ON l.member_id = m.id AND l.rn = 1
+                 LEFT JOIN assessment_result r ON r.submission_id = l.submission_id
+                 LEFT JOIN assessment_answer_sheet sh ON sh.assessment_id = #{assessmentId} AND sh.member_id = m.id
+        WHERE m.direction_id = #{directionId} AND m.membership_status = 'ACTIVE' AND u.role = 'STUDENT'
+        GROUP BY m.id
+    </select>
+
+    <!-- 该提交对应考核条目（PROGRAM）的分值；无行时返回空（服务层按 100 兜底，旧口径防扒）。 -->
+    <select id="selectProgramItemScores" resultType="java.lang.Integer">
+        SELECT i.score
+        FROM assessment_item i
+                 JOIN assessment_submission s ON s.assessment_id = i.assessment_id AND s.problem_id = i.problem_id
+        WHERE s.id = #{submissionId}
+          AND i.item_type = 'PROGRAM'
+    </select>
+
+    <!-- 判题汇总 upsert（PENDING 初写）：唯一键冲突时原位覆盖。 -->
+    <insert id="upsertPendingResult">
+        INSERT INTO assessment_result(submission_id, technical_verdict, passed_test_cases, total_test_cases,
+            time_ms, memory_kb, auto_score, human_score, final_score, score_source, result_status, published_at, updated_at)
+        VALUES (#{submissionId}, #{verdict}, #{passedTestCases}, #{totalTestCases}, #{timeMs}, #{memoryKb},
+            NULL, NULL, NULL, 'PENDING', #{resultStatus}, #{now}, #{now})
+        ON DUPLICATE KEY UPDATE technical_verdict = VALUES(technical_verdict),
+                                passed_test_cases = VALUES(passed_test_cases),
+                                total_test_cases = VALUES(total_test_cases),
+                                time_ms = VALUES(time_ms),
+                                memory_kb = VALUES(memory_kb),
+                                result_status = VALUES(result_status),
+                                published_at = VALUES(published_at),
+                                updated_at = VALUES(updated_at)
+    </insert>
+
+    <!-- 判题队列不可用时的合成结果 upsert（score_source 强制回 PENDING，与旧实现逐字一致）。 -->
+    <insert id="upsertUnavailableResult">
+        INSERT INTO assessment_result(submission_id, technical_verdict, passed_test_cases, total_test_cases,
+            time_ms, memory_kb, auto_score, human_score, final_score, score_source, result_status, published_at, updated_at)
+        VALUES (#{submissionId}, 'INTERNAL_ERROR', 0, #{totalTestCases}, 0, 0, NULL, NULL, NULL, 'PENDING', 'NEEDS_REVIEW', #{now}, #{now})
+        ON DUPLICATE KEY UPDATE technical_verdict = 'INTERNAL_ERROR',
+                                passed_test_cases = 0,
+                                total_test_cases = VALUES(total_test_cases),
+                                time_ms = 0,
+                                memory_kb = 0,
+                                score_source = 'PENDING',
+                                result_status = 'NEEDS_REVIEW',
+                                published_at = VALUES(published_at),
+                                updated_at = VALUES(updated_at)
+    </insert>
+
+    <!-- 评分刷新：published_at 只在首次写时间（COALESCE 保持既有发布时间）。 -->
+    <update id="refreshResultRow">
+        UPDATE assessment_result
+        SET technical_verdict = #{verdict},
+            passed_test_cases = #{passedTestCases},
+            total_test_cases  = #{totalTestCases},
+            time_ms           = #{timeMs},
+            memory_kb         = #{memoryKb},
+            auto_score        = #{autoScore},
+            human_score       = #{humanScore},
+            final_score       = #{finalScore},
+            score_source      = #{scoreSource},
+            result_status     = #{resultStatus},
+            published_at      = COALESCE(published_at, #{now}),
+            updated_at        = #{now}
+        WHERE submission_id = #{submissionId}
+    </update>
+</mapper>

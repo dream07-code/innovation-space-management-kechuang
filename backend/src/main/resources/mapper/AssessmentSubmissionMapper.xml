@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper">
+
+    <!-- 提交分页：角色范围（学生本人/负责人所辖方向/管理员全量）与筛选全下推，
+         口径与旧实现逐字一致，按提交时间倒序、同刻按 id 倒序。 -->
+    <select id="selectSubmissionPage" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$SubmissionListRow">
+        SELECT s.id             AS id,
+               s.assessment_id  AS assessmentId,
+               s.problem_id     AS problemId,
+               s.member_id      AS memberId,
+               m.name           AS memberName,
+               m.student_no     AS memberStudentNo,
+               s.language       AS language,
+               s.status         AS status,
+               s.code_hash      AS codeHash,
+               s.version        AS version,
+               s.submitted_at   AS submittedAt,
+               r.created_at     AS judgedAt,
+               r.verdict        AS verdict,
+               r.passed_test_cases AS passedTestCases,
+               r.total_test_cases  AS totalTestCases,
+               r.time_ms        AS timeMs,
+               r.memory_kb      AS memoryKb,
+               r.safe_error     AS safeError
+        FROM assessment_submission s
+                 JOIN assessment a ON a.id = s.assessment_id
+                 LEFT JOIN oj_judge_result r ON r.submission_id = s.id
+                 LEFT JOIN member m ON m.id = s.member_id
+        WHERE 1 = 1
+        <choose>
+            <when test="role == 'STUDENT'">AND s.member_id = #{selfMemberId}</when>
+            <when test="role == 'DIRECTION_LEADER'">
+                <choose>
+                    <when test="directions != null and directions.size() > 0">
+                        AND a.direction_id IN
+                        <foreach collection="directions" item="d" open="(" separator="," close=")">#{d}</foreach>
+                    </when>
+                    <otherwise>AND 1 = 0</otherwise>
+                </choose>
+            </when>
+            <otherwise/>
+        </choose>
+        <if test="assessmentId != null">AND s.assessment_id = #{assessmentId}</if>
+        <if test="problemId != null">AND s.problem_id = #{problemId}</if>
+        <if test="memberId != null">AND s.member_id = #{memberId}</if>
+        <if test="status != null">AND s.status = #{status}</if>
+        <if test="language != null">AND s.language = #{language}</if>
+        ORDER BY s.submitted_at DESC, s.id DESC
+    </select>
+
+    <!-- 单条提交详情（联表口径与列表一致）。 -->
+    <select id="selectSubmissionDetail" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$SubmissionListRow">
+        SELECT s.id             AS id,
+               s.assessment_id  AS assessmentId,
+               s.problem_id     AS problemId,
+               s.member_id      AS memberId,
+               m.name           AS memberName,
+               m.student_no     AS memberStudentNo,
+               s.language       AS language,
+               s.status         AS status,
+               s.code_hash      AS codeHash,
+               s.version        AS version,
+               s.submitted_at   AS submittedAt,
+               r.created_at     AS judgedAt,
+               r.verdict        AS verdict,
+               r.passed_test_cases AS passedTestCases,
+               r.total_test_cases  AS totalTestCases,
+               r.time_ms        AS timeMs,
+               r.memory_kb      AS memoryKb,
+               r.safe_error     AS safeError
+        FROM assessment_submission s
+                 LEFT JOIN oj_judge_result r ON r.submission_id = s.id
+                 LEFT JOIN member m ON m.id = s.member_id
+        WHERE s.id = #{id}
+    </select>
+
+    <!-- 可见性行：member_id + direction_id + language。 -->
+    <select id="selectSubmissionDirection" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$SubmissionDirectionRow">
+        SELECT s.id        AS id,
+               s.member_id AS memberId,
+               s.language  AS language,
+               a.direction_id AS directionId
+        FROM assessment_submission s
+                 JOIN assessment a ON a.id = s.assessment_id
+        WHERE s.id = #{id}
+    </select>
+
+    <!-- 逐测试点结果批量取回（按 submission_id、position 排序，分组后顺序不丢）。 -->
+    <select id="selectTestCaseResults" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$TestCaseResultRow">
+        SELECT submission_id AS submissionId,
+               position      AS position,
+               verdict       AS verdict,
+               time_ms       AS timeMs,
+               memory_kb     AS memoryKb,
+               safe_error    AS safeError
+        FROM oj_test_case_result
+        WHERE submission_id IN
+        <foreach collection="submissionIds" item="sid" open="(" separator="," close=")">#{sid}</foreach>
+        ORDER BY submission_id, position
+    </select>
+
+    <!-- 判题输入：提交 + 代码原文 + 题目判题配置。 -->
+    <select id="selectJudgeInput" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$JudgeInputRow">
+        SELECT s.language          AS language,
+               s.status            AS status,
+               s.problem_id        AS problemId,
+               c.code_text         AS codeText,
+               p.judge_mode        AS judgeMode,
+               p.function_name     AS functionName,
+               p.parameter_types   AS parameterTypes,
+               p.return_type       AS returnType,
+               p.time_limit_ms     AS timeLimitMs
+        FROM assessment_submission s
+                 JOIN assessment_submission_code c ON c.submission_id = s.id
+                 JOIN assessment_problem p ON p.id = s.problem_id
+        WHERE s.id = #{id}
+    </select>
+
+    <!-- 按提交取正式考核测试点（含判题模式与返回类型）。 -->
+    <select id="selectAssessmentTestCasesForSubmission" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$TestCaseRow">
+        SELECT t.input             AS input,
+               t.expected_output   AS expectedOutput,
+               p.judge_mode        AS judgeMode,
+               p.return_type       AS returnType
+        FROM assessment_submission s
+                 JOIN assessment_problem_assessment_test_case t ON t.problem_id = s.problem_id
+                 JOIN assessment_problem p ON p.id = s.problem_id
+        WHERE s.id = #{id}
+        ORDER BY t.position
+    </select>
+
+    <!-- 错题本：某学生全部有判题结果的提交（每题取最近一次由服务层比时间）。 -->
+    <select id="selectJudgedSubmissionsByMember" resultType="io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper$AttemptRow">
+        SELECT s.problem_id        AS problemId,
+               s.id                AS submissionId,
+               s.assessment_id     AS assessmentId,
+               s.language          AS language,
+               s.submitted_at      AS submittedAt,
+               jr.verdict          AS verdict,
+               jr.passed_test_cases AS passedTestCases,
+               jr.total_test_cases  AS totalTestCases,
+               jr.safe_error       AS safeError
+        FROM assessment_submission s
+                 JOIN oj_judge_result jr ON jr.submission_id = s.id
+        WHERE s.member_id = #{memberId}
+    </select>
+</mapper>
