@@ -1,0 +1,63 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.ReportMapper">
+
+    <!-- 报告列表：按角色范围过滤（管理员全部已提交/负责人所辖+本人/学生本人），
+         口径与旧实现逐字一致。同一周期内按最近更新排。 -->
+    <select id="selectReportPage" resultType="io.github.dream07code.innovationspace.mapper.ReportMapper$ReportListRow">
+        SELECT r.id              AS id,
+               r.member_id       AS memberId,
+               m.name            AS memberName,
+               m.student_no      AS memberStudentNo,
+               r.direction_id    AS directionId,
+               r.report_type     AS reportType,
+               r.status          AS status,
+               r.current_version AS currentVersion,
+               r.score_status    AS scoreStatus,
+               r.final_score     AS finalScore,
+               r.score_reason    AS scoreReason,
+               r.awarded_points  AS awardedPoints,
+               r.first_submitted_at AS firstSubmittedAt,
+               r.updated_at      AS updatedAt,
+               r.editable_until  AS editableUntil,
+               r.rubric_version  AS rubricVersion,
+               r.report_date     AS reportDate,
+               r.week_start      AS weekStart,
+               r.week_end        AS weekEnd
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+        WHERE r.report_type = #{reportType}
+        <choose>
+            <when test="admin">
+                AND r.status = 'SUBMITTED'
+                <if test="status != null and status == 'DRAFT'">AND 1 = 0</if>
+            </when>
+            <when test="leader">
+                <choose>
+                    <when test="scopes.size() > 0">
+                        AND (r.member_id = #{scopeMemberId}
+                            OR (r.status = 'SUBMITTED' AND r.direction_id IN
+                            <foreach collection="scopes" item="d" open="(" separator="," close=")">#{d}</foreach>))
+                    </when>
+                    <otherwise>AND r.member_id = #{scopeMemberId}</otherwise>
+                </choose>
+            </when>
+            <otherwise>AND r.member_id = #{scopeMemberId}</otherwise>
+        </choose>
+        <if test="memberId != null">AND r.member_id = #{memberId}</if>
+        <if test="directionId != null">AND r.direction_id = #{directionId}</if>
+        <if test="fromDate != null">AND COALESCE(r.report_date, r.week_start) &gt;= #{fromDate}</if>
+        <if test="toDate != null">AND COALESCE(r.report_date, r.week_start) &lt;= #{toDate}</if>
+        <if test="status != null">AND r.status = #{status}</if>
+        <if test="scoreStatus != null">AND r.score_status = #{scoreStatus}</if>
+        ORDER BY COALESCE(r.report_date, r.week_start) DESC, r.updated_at DESC, r.id DESC
+    </select>
+
+    <select id="selectVersionId" resultType="java.lang.Long">
+        SELECT id FROM report_version WHERE report_id = #{reportId} AND version = #{version}
+    </select>
+
+    <select id="sumDeltaByReport" resultType="int">
+        SELECT COALESCE(SUM(delta), 0) FROM point_ledger WHERE report_id = #{reportId}
+    </select>
+</mapper>
