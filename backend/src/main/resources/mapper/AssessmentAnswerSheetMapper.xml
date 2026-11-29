@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetMapper">
+
+    <!-- 组卷条目：考核条目 + 客观题（题干/选项/标签）+ 编程题（标题/难度），按 position 排序。
+         口径与旧实现逐字一致，绝不带出 quiz_question 的 answer/analysis 列。 -->
+    <select id="selectPaperItems" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetMapper$PaperItemRow">
+        SELECT i.position     AS position,
+               i.item_type    AS itemType,
+               i.problem_id   AS problemId,
+               i.question_id  AS questionId,
+               i.score        AS score,
+               q.type         AS quizType,
+               q.stem         AS stem,
+               q.options      AS options,
+               q.tags         AS tags,
+               p.title        AS title,
+               p.difficulty   AS difficulty
+        FROM assessment_item i
+                 LEFT JOIN quiz_question q ON q.id = i.question_id
+                 LEFT JOIN assessment_problem p ON p.id = i.problem_id
+        WHERE i.assessment_id = #{assessmentId}
+        ORDER BY i.position
+    </select>
+
+    <!-- 客观题判分输入：题干答案字段只在服务端判分时读取，不出现在任何响应里。 -->
+    <select id="selectQuizItems" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetMapper$QuizItemRow">
+        SELECT i.position    AS position,
+               i.question_id AS questionId,
+               i.score       AS score,
+               q.type        AS quizType,
+               q.options     AS options,
+               q.answer      AS answer
+        FROM assessment_item i
+                 JOIN quiz_question q ON q.id = i.question_id
+        WHERE i.assessment_id = #{assessmentId}
+          AND i.item_type = 'QUIZ'
+        ORDER BY i.position
+    </select>
+
+    <!-- 逐生答卷分页：按成员过滤、member_id 排序，一页整行 + member 姓名联查。 -->
+    <select id="selectSheetPage" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetMapper$SheetSummaryRow">
+        SELECT s.id           AS id,
+               s.member_id    AS memberId,
+               m.name         AS memberName,
+               s.status       AS status,
+               s.answers      AS answers,
+               s.total_score  AS totalScore,
+               s.submitted_at AS submittedAt
+        FROM assessment_answer_sheet s
+                 JOIN member m ON m.id = s.member_id
+        WHERE s.assessment_id = #{assessmentId}
+        <if test="memberId != null">AND s.member_id = #{memberId}</if>
+        ORDER BY s.member_id
+    </select>
+
+    <!-- 过期草稿扫描：窗口已结束考核的 DRAFT 答卷，调度器补交。 -->
+    <select id="selectExpiredDraftRows" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetMapper$ExpiredDraftRow">
+        SELECT s.id            AS sheetId,
+               s.assessment_id AS assessmentId,
+               s.member_id     AS memberId
+        FROM assessment_answer_sheet s
+                 JOIN assessment a ON a.id = s.assessment_id
+        WHERE s.status = 'DRAFT'
+          AND a.end_at &lt; #{now}
+    </select>
+
+    <!-- 明细 + 正确答案/解析联查（揭示口径由服务层裁剪），按 position 排序。 -->
+    <select id="selectDetailItems" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetMapper$DetailItemRow">
+        SELECT d.position       AS position,
+               d.answer         AS answer,
+               d.correct        AS correct,
+               d.awarded        AS awarded,
+               d.auto_awarded   AS autoAwarded,
+               d.manual_score   AS manualScore,
+               d.review_comment AS reviewComment,
+               d.reviewed_at    AS reviewedAt,
+               q.answer         AS correctAnswer,
+               q.analysis       AS analysis
+        FROM assessment_answer_sheet_item d
+                 JOIN quiz_question q ON q.id = d.question_id
+        WHERE d.sheet_id = #{sheetId}
+        ORDER BY d.position
+    </select>
+
+    <!-- 总分重算：明细 SUM(awarded) 回写 total_score，口径与旧实现一致。 -->
+    <update id="recomputeTotal">
+        UPDATE assessment_answer_sheet s
+        SET total_score = (SELECT COALESCE(SUM(awarded), 0)
+                           FROM assessment_answer_sheet_item
+                           WHERE sheet_id = s.id)
+        WHERE s.id = #{sheetId}
+    </update>
+</mapper>

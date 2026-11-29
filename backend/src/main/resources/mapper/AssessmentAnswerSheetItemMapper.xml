@@ -1,0 +1,126 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetItemMapper">
+
+    <!-- 某客观题的考核条目数据：仅接受 FILL_BLANK（类型校验在服务层）。 -->
+    <select id="selectReviewQuestion" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetItemMapper$ReviewQuestionRow">
+        SELECT i.position    AS position,
+               i.score       AS score,
+               q.id          AS questionId,
+               q.stem        AS stem,
+               q.answer      AS answer,
+               q.analysis    AS analysis,
+               q.type        AS type
+        FROM assessment_item i
+                 JOIN quiz_question q ON q.id = i.question_id
+        WHERE i.assessment_id = #{assessmentId}
+          AND i.item_type = 'QUIZ'
+          AND q.id = #{questionId}
+    </select>
+
+    <!-- 阅卷分页：已交答卷 LEFT JOIN 该 position 的明细，filter 口径全下推；
+         口径与旧实现逐字一致，按学号、答卷 id 排序。 -->
+    <select id="selectReviewPage" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetItemMapper$ReviewRow">
+        SELECT s.id             AS sheetId,
+               s.member_id      AS memberId,
+               m.name           AS memberName,
+               m.student_no     AS studentNo,
+               d.sheet_id       AS detailSheetId,
+               d.answer         AS answer,
+               d.auto_awarded   AS autoAwarded,
+               d.awarded        AS awarded,
+               d.manual_score   AS manualScore,
+               d.review_comment AS reviewComment,
+               d.reviewed_at    AS reviewedAt,
+               d.version        AS version
+        FROM assessment_answer_sheet s
+                 JOIN member m ON m.id = s.member_id
+                 LEFT JOIN assessment_answer_sheet_item d ON d.sheet_id = s.id AND d.position = #{position}
+        WHERE s.assessment_id = #{assessmentId}
+          AND s.status = 'SUBMITTED'
+        <choose>
+            <when test="filter == 'pending'">
+                AND d.sheet_id IS NOT NULL AND d.manual_score IS NULL
+            </when>
+            <when test="filter == 'auto_zero'">
+                AND d.sheet_id IS NOT NULL AND d.manual_score IS NULL AND d.auto_awarded = 0
+            </when>
+            <when test="filter == 'manual'">
+                AND d.manual_score IS NOT NULL
+            </when>
+            <otherwise/>
+        </choose>
+        ORDER BY m.student_no, s.id
+    </select>
+
+    <!-- 已交答卷数（进度分母）。 -->
+    <select id="countSubmittedSheets" resultType="int">
+        SELECT COUNT(*)
+        FROM assessment_answer_sheet
+        WHERE assessment_id = #{assessmentId}
+          AND status = 'SUBMITTED'
+    </select>
+
+    <!-- 某题已人工评分的明细数（该题进度）。 -->
+    <select id="countGradedForPosition" resultType="int">
+        SELECT COUNT(*)
+        FROM assessment_answer_sheet s
+                 JOIN assessment_answer_sheet_item d ON d.sheet_id = s.id AND d.position = #{position}
+        WHERE s.assessment_id = #{assessmentId}
+          AND s.status = 'SUBMITTED'
+          AND d.manual_score IS NOT NULL
+    </select>
+
+    <!-- 仍无人工分的填空明细数：发布成绩的前置条件。 -->
+    <select id="pendingFillBlankCount" resultType="int">
+        SELECT COUNT(*)
+        FROM assessment_answer_sheet_item d
+                 JOIN assessment_answer_sheet s ON s.id = d.sheet_id
+                 JOIN assessment_item i ON i.assessment_id = s.assessment_id AND i.position = d.position
+                 JOIN quiz_question q ON q.id = d.question_id
+        WHERE s.assessment_id = #{assessmentId}
+          AND s.status = 'SUBMITTED'
+          AND q.type = 'FILL_BLANK'
+          AND d.manual_score IS NULL
+    </select>
+
+    <!-- 已人工评分的填空明细数（summary 用）。 -->
+    <select id="countGradedFillBlankItems" resultType="int">
+        SELECT COUNT(*)
+        FROM assessment_answer_sheet_item d
+                 JOIN assessment_answer_sheet s ON s.id = d.sheet_id
+                 JOIN quiz_question q ON q.id = d.question_id
+        WHERE s.assessment_id = #{assessmentId}
+          AND s.status = 'SUBMITTED'
+          AND q.type = 'FILL_BLANK'
+          AND d.manual_score IS NOT NULL
+    </select>
+
+    <!-- 本场全部填空题：阅卷页一次下发，避免逐题回查题库。 -->
+    <select id="selectFillBlankQuestions" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetItemMapper$FillBlankQuestionRow">
+        SELECT i.position    AS position,
+               i.score       AS score,
+               q.id          AS questionId,
+               q.stem        AS stem,
+               q.answer      AS answer,
+               q.analysis    AS analysis
+        FROM assessment_item i
+                 JOIN quiz_question q ON q.id = i.question_id
+        WHERE i.assessment_id = #{assessmentId}
+          AND i.item_type = 'QUIZ'
+          AND q.type = 'FILL_BLANK'
+        ORDER BY i.position
+    </select>
+
+    <!-- 本场全部填空题的 position/score（人工评分上限）。 -->
+    <select id="selectFillBlankScores" resultType="io.github.dream07code.innovationspace.mapper.AssessmentAnswerSheetItemMapper$PositionScoreRow">
+        SELECT i.position AS position,
+               i.score    AS score
+        FROM assessment_item i
+                 JOIN quiz_question q ON q.id = i.question_id
+        WHERE i.assessment_id = #{assessmentId}
+          AND i.item_type = 'QUIZ'
+          AND q.type = 'FILL_BLANK'
+        ORDER BY i.position
+    </select>
+</mapper>

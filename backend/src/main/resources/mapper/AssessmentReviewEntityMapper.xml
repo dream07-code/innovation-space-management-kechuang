@@ -1,0 +1,65 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.AssessmentReviewEntityMapper">
+
+    <!-- 评阅分页：version 倒序一页整行，联成员与评阅人显示名（消除旧实现逐版本回查的 N+1）。 -->
+    <select id="selectReviewPage" resultType="io.github.dream07code.innovationspace.mapper.AssessmentReviewEntityMapper$ReviewRow">
+        SELECT r.id               AS id,
+               r.submission_id    AS submissionId,
+               r.member_id        AS memberId,
+               m.name             AS memberName,
+               m.student_no       AS memberStudentNo,
+               r.reviewer_id      AS reviewerId,
+               u.display_name     AS reviewerName,
+               r.score            AS score,
+               r.comment          AS comment,
+               r.status           AS status,
+               r.version          AS version,
+               r.created_at       AS createdAt,
+               r.updated_at       AS updatedAt
+        FROM assessment_review r
+                 LEFT JOIN member m ON m.id = r.member_id
+                 LEFT JOIN app_user u ON u.id = r.reviewer_id
+        WHERE r.submission_id = #{submissionId}
+        ORDER BY r.version DESC
+    </select>
+
+    <!-- 单条评阅（联表口径与列表一致）。 -->
+    <select id="selectReviewRow" resultType="io.github.dream07code.innovationspace.mapper.AssessmentReviewEntityMapper$ReviewRow">
+        SELECT r.id               AS id,
+               r.submission_id    AS submissionId,
+               r.member_id        AS memberId,
+               m.name             AS memberName,
+               m.student_no       AS memberStudentNo,
+               r.reviewer_id      AS reviewerId,
+               u.display_name     AS reviewerName,
+               r.score            AS score,
+               r.comment          AS comment,
+               r.status           AS status,
+               r.version          AS version,
+               r.created_at       AS createdAt,
+               r.updated_at       AS updatedAt
+        FROM assessment_review r
+                 LEFT JOIN member m ON m.id = r.member_id
+                 LEFT JOIN app_user u ON u.id = r.reviewer_id
+        WHERE r.submission_id = #{submissionId}
+          AND r.version = #{version}
+    </select>
+
+    <!-- 下一评阅版本号。 -->
+    <select id="selectNextVersion" resultType="int">
+        SELECT COALESCE(MAX(version), 0) + 1
+        FROM assessment_review
+        WHERE submission_id = #{submissionId}
+    </select>
+
+    <!-- upsert：submission_id 唯一键冲突时原位覆盖（与旧实现 ON DUPLICATE KEY UPDATE 逐字一致）。 -->
+    <insert id="insertReview">
+        INSERT INTO assessment_review(submission_id, member_id, reviewer_id, score, comment, status, version, created_at, updated_at)
+        VALUES (#{submissionId}, #{memberId}, #{reviewerId}, #{score}, #{comment}, 'ACTIVE', #{version}, #{now}, #{now})
+        ON DUPLICATE KEY UPDATE score = VALUES(score),
+                                comment = VALUES(comment),
+                                status = 'ACTIVE',
+                                updated_at = VALUES(updated_at)
+    </insert>
+</mapper>
