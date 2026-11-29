@@ -12,4 +12,74 @@
         WHERE r.member_id = #{memberId}
           AND t.status IN ('QUEUED', 'PROCESSING', 'RETRYING')
     </update>
+
+    <!-- 领取 CAS：status=旧值 才能置 PROCESSING；started_at 只在首次执行写时间。 -->
+    <update id="claimTask">
+        UPDATE report_scoring_task
+        SET status = 'PROCESSING',
+            started_at = COALESCE(started_at, #{now}),
+            updated_at = #{now}
+        WHERE id = #{taskId}
+          AND status = #{oldStatus}
+    </update>
+
+    <!-- 任务上下文：任务 → 报告 → 成员。 -->
+    <select id="selectTaskContext" resultType="io.github.dream07code.innovationspace.mapper.ReportScoringTaskMapper$TaskContextRow">
+        SELECT t.report_id         AS reportId,
+               t.report_version_id AS reportVersionId,
+               r.member_id         AS memberId
+        FROM report_scoring_task t
+                 JOIN report r ON r.id = t.report_id
+        WHERE t.id = #{taskId}
+    </select>
+
+    <!-- 当前版本周期预检：不带 score_status（与旧实现的字段清单逐字一致，MANUAL 检查恒过）。 -->
+    <select id="selectCurrentCycle" resultType="io.github.dream07code.innovationspace.mapper.ReportScoringTaskMapper$CycleRow">
+        SELECT r.first_submitted_at    AS firstSubmittedAt,
+               m.membership_started_at AS membershipStartedAt,
+               m.membership_status     AS membershipStatus,
+               NULL                    AS scoreStatus
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+                 JOIN report_version v ON v.report_id = r.id
+        WHERE v.id = #{versionId}
+          AND v.is_current = TRUE
+    </select>
+
+    <!-- 当前版本周期全字段校验（事务内用，含 score_status 的 MANUAL 检查）。 -->
+    <select id="selectCurrentCycleWithScore" resultType="io.github.dream07code.innovationspace.mapper.ReportScoringTaskMapper$CycleRow">
+        SELECT r.score_status    AS scoreStatus,
+               r.first_submitted_at AS firstSubmittedAt,
+               m.membership_started_at AS membershipStartedAt,
+               m.membership_status     AS membershipStatus
+        FROM report r
+                 JOIN member m ON m.id = r.member_id
+                 JOIN report_version v ON v.report_id = r.id
+        WHERE v.id = #{versionId}
+          AND v.is_current = TRUE
+    </select>
+
+    <!-- 租约回收：超时未更新的 PROCESSING 按 attempt 转 RETRYING / REVIEW_REQUIRED。 -->
+    <update id="recoverExpiredLeases">
+        UPDATE report_scoring_task
+        SET status = CASE WHEN attempt &gt;= #{maxRetries} THEN 'REVIEW_REQUIRED' ELSE 'RETRYING' END,
+            safe_error_code = 'LEASE_EXPIRED',
+            next_retry_at = #{now},
+            finished_at = CASE WHEN attempt &gt;= #{maxRetries} THEN #{now} ELSE NULL END,
+            updated_at = #{now}
+        WHERE status = 'PROCESSING'
+          AND updated_at &lt; #{cutoff}
+    </update>
+
+    <!-- 任务状态迁移：finished_at 只在首次写时间。 -->
+    <update id="transitionTask">
+        UPDATE report_scoring_task
+        SET status = #{state},
+            score = #{score},
+            reason = #{reason},
+            finished_at = COALESCE(finished_at, #{now}),
+            updated_at = #{now},
+            provider = #{metadata}
+        WHERE id = #{id}
+    </update>
 </mapper>

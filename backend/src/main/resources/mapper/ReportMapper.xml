@@ -2,7 +2,7 @@
 <!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
 <mapper namespace="io.github.dream07code.innovationspace.mapper.ReportMapper">
 
-    <!-- 报告列表：按角色范围过滤（管理员全部已提交/负责人所辖+本人/学生本人），
+    <!-- 报告列表：按角色范围过滤（管理员全部已提交/负责人所辖/本人/学生本人），
          口径与旧实现逐字一致。同一周期内按最近更新排。 -->
     <select id="selectReportPage" resultType="io.github.dream07code.innovationspace.mapper.ReportMapper$ReportListRow">
         SELECT r.id              AS id,
@@ -59,5 +59,14 @@
 
     <select id="sumDeltaByReport" resultType="int">
         SELECT COALESCE(SUM(delta), 0) FROM point_ledger WHERE report_id = #{reportId}
+    </select>
+
+    <!-- 评分输入：报告类型 + 当前版本内容 JSON（ScoringWorker 调模型前组装）。 -->
+    <select id="selectScoringInput" resultType="io.github.dream07code.innovationspace.mapper.ReportMapper$ScoringInputRow">
+        SELECT r.report_type    AS reportType,
+               v.content_json   AS contentJson
+        FROM report r
+                 JOIN report_version v ON v.id = #{versionId}
+        WHERE r.id = #{reportId}
     </select>
 </mapper>

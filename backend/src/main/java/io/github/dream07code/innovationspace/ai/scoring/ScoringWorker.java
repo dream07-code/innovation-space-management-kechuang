@@ -1,247 +1,261 @@
 package io.github.dream07code.innovationspace.ai.scoring;
 
-
-import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
-import io.github.dream07code.innovationspace.service.PointLedgerService;
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.github.dream07code.innovationspace.config.properties.PointsPolicyProperties;
-import java.sql.Timestamp;
+import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import io.github.dream07code.innovationspace.entity.Member;
+import io.github.dream07code.innovationspace.entity.Report;
+import io.github.dream07code.innovationspace.entity.ReportScoringTask;
+import io.github.dream07code.innovationspace.mapper.MemberMapper;
+import io.github.dream07code.innovationspace.mapper.ReportMapper;
+import io.github.dream07code.innovationspace.mapper.ReportScoringTaskMapper;
+import io.github.dream07code.innovationspace.service.PointLedgerService;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
 import java.util.Locale;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
+/**
+ * AI 评分 worker：从 report_scoring_task 队列取任务、调评分模型、结算积分并落任务状态。
+ *
+ * <p>领取走 CAS（status=旧值 才能置 PROCESSING），执行内先锁成员与任务行再校验
+ * 「仍是当前版本 + 会员资格仍符合」，任何失败按指数退避转 RETRYING / REVIEW_REQUIRED，
+ * 租约过期的 PROCESSING 由 recoverExpiredLeases 回收。口径与旧 JdbcTemplate 实现逐字一致。
+ */
 @Service
 public class ScoringWorker {
-  private record TaskContext(long taskId, long reportId, long versionId, long memberId) {}
+    private record TaskContext(long taskId, long reportId, long versionId, long memberId) {}
 
-  private final JdbcTemplate jdbc;
-  private final ScoringProviderRegistry registry;
-  private final PointLedgerService points;
-  private final ScoringProperties properties;
-  private final PointsPolicyProperties pointsPolicy;
-  private final Clock clock;
-  private final TransactionTemplate tx;
+    private final ReportScoringTaskMapper tasks;
+    private final ReportMapper reports;
+    private final MemberMapper members;
+    private final ScoringProviderRegistry registry;
+    private final PointLedgerService points;
+    private final ScoringProperties properties;
+    private final PointsPolicyProperties pointsPolicy;
+    private final Clock clock;
+    private final TransactionTemplate tx;
 
-  public ScoringWorker(
-      JdbcTemplate jdbc,
-      ScoringProviderRegistry registry,
-      PointLedgerService points,
-      ScoringProperties properties,
-      PointsPolicyProperties pointsPolicy,
-      Clock clock,
-      PlatformTransactionManager manager) {
-    this.jdbc = jdbc;
-    this.registry = registry;
-    this.points = points;
-    this.properties = properties;
-    this.pointsPolicy = pointsPolicy;
-    this.clock = clock;
-    this.tx = new TransactionTemplate(manager);
-  }
-
-  public boolean processOne() {
-    recoverExpiredLeases();
-    var claims =
-        jdbc.queryForList(
-            "SELECT * FROM report_scoring_task WHERE status IN ('QUEUED','RETRYING')"
-                + " AND (next_retry_at IS NULL OR next_retry_at<=?) ORDER BY id LIMIT 1",
-            Timestamp.from(clock.instant()));
-    if (claims.isEmpty()) return false;
-    long taskId = ((Number) claims.getFirst().get("id")).longValue();
-    String oldStatus = (String) claims.getFirst().get("status");
-    int changed =
-        jdbc.update(
-            "UPDATE report_scoring_task SET status='PROCESSING',started_at=COALESCE(started_at,?),updated_at=?"
-                + " WHERE id=? AND status=?",
-            Timestamp.from(clock.instant()),
-            Timestamp.from(clock.instant()),
-            taskId,
-            oldStatus);
-    if (changed == 0) return true;
-    TaskContext context = context(taskId);
-    if (!currentCycle(context)) {
-      transition(taskId, "STALE", null, null, null);
-      return true;
+    public ScoringWorker(
+            ReportScoringTaskMapper tasks,
+            ReportMapper reports,
+            MemberMapper members,
+            ScoringProviderRegistry registry,
+            PointLedgerService points,
+            ScoringProperties properties,
+            PointsPolicyProperties pointsPolicy,
+            Clock clock,
+            PlatformTransactionManager manager) {
+        this.tasks = tasks;
+        this.reports = reports;
+        this.members = members;
+        this.registry = registry;
+        this.points = points;
+        this.properties = properties;
+        this.pointsPolicy = pointsPolicy;
+        this.clock = clock;
+        this.tx = new TransactionTemplate(manager);
     }
-    try {
-      var score = registry.provider().score(loadInput(context));
-      score.validate();
-      tx.executeWithoutResult(
-          status -> {
-            jdbc.queryForMap(
-                "SELECT membership_status,membership_started_at FROM member WHERE id=? FOR UPDATE",
-                context.memberId());
-            var task = jdbc.queryForMap("SELECT * FROM report_scoring_task WHERE id=? FOR UPDATE", taskId);
-            if (!"PROCESSING".equals(task.get("status"))) return;
-            var current =
-                jdbc.queryForMap(
-                    "SELECT r.id,r.member_id,r.score_status,r.first_submitted_at,m.membership_started_at,m.membership_status"
-                        + " FROM report r JOIN member m ON m.id=r.member_id"
-                        + " JOIN report_version v ON v.report_id=r.id WHERE v.id=? AND v.is_current=TRUE",
-                    context.versionId());
-            if (!eligible(current)) {
-              transition(taskId, "STALE", null, null, null);
-              return;
-            }
-            int currentPoints =
-                jdbc.queryForObject(
-                    "SELECT COALESCE(SUM(delta),0) FROM point_ledger WHERE report_id=?",
-                    Integer.class,
-                    context.reportId());
-            int currentAiPoints =
-                points.sourceNet(context.memberId(), context.reportId(), "AI_ADJUSTMENT");
-            int delta =
-                "BASE_PLUS_AI".equals(pointsPolicy.getPointsMode())
-                    ? score.score() - currentAiPoints
-                    : score.score() - currentPoints;
-            if (currentPoints + delta > pointsPolicy.getMaxFinalScore())
-              throw new IllegalArgumentException("Final score exceeds configured maximum");
-            Instant effectiveAt = instant(current.get("first_submitted_at"));
-            if (delta != 0)
-              points.appendIfAbsent(
-                  context.memberId(),
-                  context.reportId(),
-                  context.versionId(),
-                  delta,
-                  "AI_ADJUSTMENT",
-                  "AI_SCORE:" + taskId + ":" + score.score(),
-                  effectiveAt);
-            jdbc.update(
-                "UPDATE report SET score_status='SCORED',final_score=?,score_reason=?,rubric_version=?,updated_at=? WHERE id=?",
-                score.score(),
-                score.reason(),
+
+    public boolean processOne() {
+        recoverExpiredLeases();
+        LocalDateTime now = nowUtc();
+        var claimable =
+                tasks.selectList(
+                        Wrappers.<ReportScoringTask>lambdaQuery()
+                                .in(ReportScoringTask::getStatus, "QUEUED", "RETRYING")
+                                .and(
+                                        wrapper ->
+                                                wrapper
+                                                        .isNull(ReportScoringTask::getNextRetryAt)
+                                                        .or()
+                                                        .le(ReportScoringTask::getNextRetryAt, now))
+                                .orderByAsc(ReportScoringTask::getId)
+                                .last("LIMIT 1"));
+        if (claimable.isEmpty()) {
+            return false;
+        }
+        long taskId = claimable.getFirst().getId();
+        String oldStatus = claimable.getFirst().getStatus();
+        int changed = tasks.claimTask(taskId, oldStatus, now);
+        if (changed == 0) {
+            return true;
+        }
+        TaskContext context = context(taskId);
+        if (!currentCycle(context)) {
+            transition(taskId, "STALE", null, null, null);
+            return true;
+        }
+        try {
+            var score = registry.provider().score(loadInput(context));
+            score.validate();
+            tx.executeWithoutResult(
+                    status -> {
+                        lockMember(context.memberId());
+                        var task = lockedTask(taskId);
+                        if (!"PROCESSING".equals(task.getStatus())) {
+                            return;
+                        }
+                        var current = tasks.selectCurrentCycleWithScore(context.versionId());
+                        if (!eligible(current)) {
+                            transition(taskId, "STALE", null, null, null);
+                            return;
+                        }
+                        int currentPoints = reports.sumDeltaByReport(context.reportId());
+                        int currentAiPoints =
+                                points.sourceNet(context.memberId(), context.reportId(), "AI_ADJUSTMENT");
+                        int delta =
+                                "BASE_PLUS_AI".equals(pointsPolicy.getPointsMode())
+                                        ? score.score() - currentAiPoints
+                                        : score.score() - currentPoints;
+                        if (currentPoints + delta > pointsPolicy.getMaxFinalScore()) {
+                            throw new IllegalArgumentException("Final score exceeds configured maximum");
+                        }
+                        Instant effectiveAt = toInstant(current.firstSubmittedAt());
+                        if (delta != 0) {
+                            points.appendIfAbsent(
+                                    context.memberId(),
+                                    context.reportId(),
+                                    context.versionId(),
+                                    delta,
+                                    "AI_ADJUSTMENT",
+                                    "AI_SCORE:" + taskId + ":" + score.score(),
+                                    effectiveAt);
+                        }
+                        reports.update(
+                                null,
+                                Wrappers.<Report>lambdaUpdate()
+                                        .set(Report::getScoreStatus, "SCORED")
+                                        .set(Report::getFinalScore, score.score())
+                                        .set(Report::getScoreReason, score.reason())
+                                        .set(Report::getRubricVersion, ScoringRubric.VERSION)
+                                        .set(Report::getUpdatedAt, nowUtc())
+                                        .eq(Report::getId, context.reportId()));
+                        transition(
+                                taskId,
+                                "SCORED",
+                                score.score(),
+                                score.reason(),
+                                score.provider() + "/" + score.model());
+                    });
+            return true;
+        } catch (Exception error) {
+            handleFailure(context, error);
+            return true;
+        }
+    }
+
+    private TaskContext context(long taskId) {
+        var row = tasks.selectTaskContext(taskId);
+        return new TaskContext(taskId, row.reportId(), row.reportVersionId(), row.memberId());
+    }
+
+    private boolean currentCycle(TaskContext context) {
+        // 与旧实现一致：外层预检不带 score_status（MANUAL 检查恒过），事务内才带全字段。
+        var row = tasks.selectCurrentCycle(context.versionId());
+        return row != null && eligible(row);
+    }
+
+    private static boolean eligible(ReportScoringTaskMapper.CycleRow row) {
+        return "ACTIVE".equals(row.membershipStatus())
+                && !"MANUAL".equals(row.scoreStatus())
+                && toInstant(row.firstSubmittedAt())
+                        .compareTo(toInstant(row.membershipStartedAt()))
+                >= 0;
+    }
+
+    private ScoringInput loadInput(TaskContext context) {
+        var row = reports.selectScoringInput(context.reportId(), context.versionId());
+        return new ScoringInput(
+                row.reportType(),
+                String.valueOf(context.versionId()),
                 ScoringRubric.VERSION,
-                Timestamp.from(clock.instant()),
-                context.reportId());
-            transition(
-                taskId,
-                "SCORED",
-                score.score(),
-                score.reason(),
-                score.provider() + "/" + score.model());
-          });
-      return true;
-    } catch (Exception error) {
-      handleFailure(context, error);
-      return true;
+                String.valueOf(row.contentJson()));
     }
-  }
 
-  private TaskContext context(long taskId) {
-    var row =
-        jdbc.queryForMap(
-            "SELECT t.id,t.report_id,t.report_version_id,r.member_id FROM report_scoring_task t"
-                + " JOIN report r ON r.id=t.report_id WHERE t.id=?",
-            taskId);
-    return new TaskContext(
-        taskId,
-        ((Number) row.get("report_id")).longValue(),
-        ((Number) row.get("report_version_id")).longValue(),
-        ((Number) row.get("member_id")).longValue());
-  }
+    private void handleFailure(TaskContext context, Exception error) {
+        tx.executeWithoutResult(
+                status -> {
+                    lockMember(context.memberId());
+                    var task = lockedTask(context.taskId());
+                    if (!"PROCESSING".equals(task.getStatus())) {
+                        return;
+                    }
+                    if (!currentCycle(context)) {
+                        transition(context.taskId(), "STALE", null, null, null);
+                        return;
+                    }
+                    int attempt = task.getAttempt() + 1;
+                    String state = attempt > properties.getMaxRetries() ? "REVIEW_REQUIRED" : "RETRYING";
+                    LocalDateTime now = nowUtc();
+                    tasks.update(
+                            null,
+                            Wrappers.<ReportScoringTask>lambdaUpdate()
+                                    .set(ReportScoringTask::getStatus, state)
+                                    .set(ReportScoringTask::getAttempt, attempt)
+                                    .set(ReportScoringTask::getSafeErrorCode, safeCode(error))
+                                    .set(
+                                            ReportScoringTask::getNextRetryAt,
+                                            state.equals("RETRYING")
+                                                    ? LocalDateTime.ofInstant(
+                                                            clock.instant().plusSeconds((long) Math.pow(2, attempt)),
+                                                            ZoneOffset.UTC)
+                                                    : null)
+                                    .set(
+                                            ReportScoringTask::getFinishedAt,
+                                            state.equals("RETRYING") ? null : now)
+                                    .set(ReportScoringTask::getUpdatedAt, now)
+                                    .eq(ReportScoringTask::getId, context.taskId()));
+                });
+    }
 
-  private boolean currentCycle(TaskContext context) {
-    var rows =
-        jdbc.queryForList(
-            "SELECT r.first_submitted_at,m.membership_started_at,m.membership_status"
-                + " FROM report r JOIN member m ON m.id=r.member_id"
-                + " JOIN report_version v ON v.report_id=r.id WHERE v.id=? AND v.is_current=TRUE",
-            context.versionId());
-    return !rows.isEmpty() && eligible(rows.getFirst());
-  }
+    private void recoverExpiredLeases() {
+        Instant now = clock.instant();
+        Instant cutoff =
+                now.minusMillis((long) properties.getConnectTimeoutMs() + properties.getRequestTimeoutMs() + 5000L);
+        tasks.recoverExpiredLeases(
+                properties.getMaxRetries(), toLocal(now), toLocal(cutoff));
+    }
 
-  private static boolean eligible(java.util.Map<String, Object> row) {
-    return "ACTIVE".equals(row.get("membership_status"))
-        && !"MANUAL".equals(row.get("score_status") == null ? null : row.get("score_status"))
-        && instant(row.get("first_submitted_at"))
-            .compareTo(instant(row.get("membership_started_at"))) >= 0;
-  }
+    private void transition(long id, String state, Integer score, String reason, String metadata) {
+        tasks.transitionTask(id, state, score, reason, metadata, nowUtc());
+    }
 
-  private ScoringInput loadInput(TaskContext context) {
-    var row =
-        jdbc.queryForMap(
-            "SELECT r.report_type,v.content_json FROM report r"
-                + " JOIN report_version v ON v.id=? WHERE r.id=?",
-            context.versionId(),
-            context.reportId());
-    return new ScoringInput(
-        (String) row.get("report_type"),
-        String.valueOf(context.versionId()),
-        ScoringRubric.VERSION,
-        String.valueOf(row.get("content_json")));
-  }
+    private void lockMember(long memberId) {
+        members.selectOne(
+                Wrappers.<Member>lambdaQuery()
+                        .select(Member::getId, Member::getMembershipStatus, Member::getMembershipStartedAt)
+                        .eq(Member::getId, memberId)
+                        .last("FOR UPDATE"));
+    }
 
-  private void handleFailure(TaskContext context, Exception error) {
-    tx.executeWithoutResult(
-        status -> {
-          jdbc.queryForMap(
-              "SELECT membership_status,membership_started_at FROM member WHERE id=? FOR UPDATE",
-              context.memberId());
-          var task =
-              jdbc.queryForMap("SELECT * FROM report_scoring_task WHERE id=? FOR UPDATE", context.taskId());
-          if (!"PROCESSING".equals(task.get("status"))) return;
-          if (!currentCycle(context)) {
-            transition(context.taskId(), "STALE", null, null, null);
-            return;
-          }
-          int attempt = ((Number) task.get("attempt")).intValue() + 1;
-          String state = attempt > properties.getMaxRetries() ? "REVIEW_REQUIRED" : "RETRYING";
-          jdbc.update(
-              "UPDATE report_scoring_task SET status=?,attempt=?,safe_error_code=?,next_retry_at=?,finished_at=?,updated_at=? WHERE id=?",
-              state,
-              attempt,
-              safeCode(error),
-              state.equals("RETRYING")
-                  ? Timestamp.from(clock.instant().plusSeconds((long) Math.pow(2, attempt)))
-                  : null,
-              state.equals("RETRYING") ? null : Timestamp.from(clock.instant()),
-              Timestamp.from(clock.instant()),
-              context.taskId());
-        });
-  }
+    private ReportScoringTask lockedTask(long taskId) {
+        return tasks.selectOne(
+                Wrappers.<ReportScoringTask>lambdaQuery()
+                        .eq(ReportScoringTask::getId, taskId)
+                        .last("FOR UPDATE"));
+    }
 
-  private void recoverExpiredLeases() {
-    Instant now = clock.instant();
-    Instant cutoff =
-        now.minusMillis((long) properties.getConnectTimeoutMs() + properties.getRequestTimeoutMs() + 5000L);
-    jdbc.update(
-        "UPDATE report_scoring_task SET status=CASE WHEN attempt>=? THEN 'REVIEW_REQUIRED' ELSE 'RETRYING' END,"
-            + "safe_error_code='LEASE_EXPIRED',next_retry_at=?,finished_at=CASE WHEN attempt>=? THEN ? ELSE NULL END,updated_at=?"
-            + " WHERE status='PROCESSING' AND updated_at<?",
-        properties.getMaxRetries(),
-        Timestamp.from(now),
-        properties.getMaxRetries(),
-        Timestamp.from(now),
-        Timestamp.from(now),
-        Timestamp.from(cutoff));
-  }
+    private static String safeCode(Exception error) {
+        String text = error.toString().toLowerCase(Locale.ROOT);
+        if (text.contains("timeout")) return "TIMEOUT";
+        if (text.contains("json") || text.contains("validation")) return "INVALID_RESPONSE";
+        return "PROVIDER_ERROR";
+    }
 
-  private void transition(long id, String state, Integer score, String reason, String metadata) {
-    jdbc.update(
-        "UPDATE report_scoring_task SET status=?,score=?,reason=?,finished_at=COALESCE(finished_at,?),updated_at=?,provider=? WHERE id=?",
-        state,
-        score,
-        reason,
-        Timestamp.from(clock.instant()),
-        Timestamp.from(clock.instant()),
-        metadata,
-        id);
-  }
+    private LocalDateTime nowUtc() {
+        return LocalDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+    }
 
-  private static String safeCode(Exception error) {
-    String text = error.toString().toLowerCase(Locale.ROOT);
-    if (text.contains("timeout")) return "TIMEOUT";
-    if (text.contains("json") || text.contains("validation")) return "INVALID_RESPONSE";
-    return "PROVIDER_ERROR";
-  }
+    private static LocalDateTime toLocal(Instant value) {
+        return LocalDateTime.ofInstant(value, ZoneOffset.UTC);
+    }
 
-  private static Instant instant(Object value) {
-    if (value instanceof Timestamp timestamp) return timestamp.toInstant();
-    if (value instanceof java.time.LocalDateTime local) return local.toInstant(java.time.ZoneOffset.UTC);
-    if (value instanceof Instant instant) return instant;
-    throw new IllegalStateException("Unsupported timestamp");
-  }
+    private static Instant toInstant(LocalDateTime value) {
+        return value == null ? null : value.toInstant(ZoneOffset.UTC);
+    }
 }

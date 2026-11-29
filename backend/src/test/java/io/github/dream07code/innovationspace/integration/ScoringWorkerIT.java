@@ -73,6 +73,9 @@ class ScoringWorkerIT {
   @Autowired ScoringWorker worker;
   @Autowired PointLedgerService points;
   @Autowired org.springframework.transaction.PlatformTransactionManager transactions;
+  @Autowired io.github.dream07code.innovationspace.mapper.ReportScoringTaskMapper scoringTasks;
+  @Autowired io.github.dream07code.innovationspace.mapper.ReportMapper reportMapper;
+  @Autowired io.github.dream07code.innovationspace.mapper.MemberMapper memberMapper;
 
   @BeforeEach
   void fixture() {
@@ -135,7 +138,7 @@ class ScoringWorkerIT {
         throw new OpenAiCompatibleReportScoringProvider.ProviderScoreException("timeout", new RuntimeException());
       }
     }));
-    var failing = new ScoringWorker(jdbc, registry, points, properties, policy("FINAL_SCORE", 3), Clock.systemUTC(), transactions);
+    var failing = new ScoringWorker(scoringTasks, reportMapper, memberMapper, registry, points, properties, policy("FINAL_SCORE", 3), Clock.systemUTC(), transactions);
     assertTrue(failing.processOne());
     assertEquals("REVIEW_REQUIRED", jdbc.queryForObject("SELECT status FROM report_scoring_task", String.class));
     assertEquals("TIMEOUT", jdbc.queryForObject("SELECT safe_error_code FROM report_scoring_task", String.class));
@@ -229,7 +232,7 @@ class ScoringWorkerIT {
     policy.setPointsMode(mode);
     policy.setMaxFinalScore(maxFinalScore);
     policy.validate();
-    return new ScoringWorker(jdbc, new ScoringProviderRegistry(properties, List.of(provider)), points, properties, policy, Clock.systemUTC(), transactions);
+    return new ScoringWorker(scoringTasks, reportMapper, memberMapper, new ScoringProviderRegistry(properties, List.of(provider)), points, properties, policy, Clock.systemUTC(), transactions);
   }
 
   @Test
@@ -254,7 +257,7 @@ class ScoringWorkerIT {
     reports.update(id, Map.of("version", 1, "learningContent", "新版本", "gains", "当前有效"), principal, ReportType.DAILY);
     ScoringProperties properties = new ScoringProperties();
     properties.setEnabled(true); properties.setProvider("mock"); properties.setModel("mock-model"); properties.setApiKey("synthetic-not-a-real-key"); properties.setMaxRetries(0);
-    var failing = new ScoringWorker(jdbc, new ScoringProviderRegistry(properties, List.of(new MockReportScoringProvider() {
+    var failing = new ScoringWorker(scoringTasks, reportMapper, memberMapper, new ScoringProviderRegistry(properties, List.of(new MockReportScoringProvider() {
       @Override public ProviderScore score(ScoringInput input) {
         throw new OpenAiCompatibleReportScoringProvider.ProviderScoreException("timeout", new RuntimeException());
       }

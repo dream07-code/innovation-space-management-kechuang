@@ -11,7 +11,7 @@ import org.apache.ibatis.annotations.Param;
 
 /**
  * 日报/周报查询。通用 CRUD 走 BaseMapper（行锁用 wrapper.last("FOR UPDATE")）；
- * 列表的角色范围过滤（管理员全部已提交/负责人所辖+本人/学生本人）写在本模块的 XML 里，
+ * 列表的角色范围过滤（管理员全部已提交/负责人所辖/本人/学生本人）写在本模块的 XML 里，
  * 口径与旧实现逐字一致。
  */
 @Mapper
@@ -56,4 +56,10 @@ public interface ReportMapper extends BaseMapper<Report> {
     Long selectVersionId(@Param("reportId") long reportId, @Param("version") long version);
 
     int sumDeltaByReport(@Param("reportId") long reportId);
+
+    /** 评分输入行：报告类型 + 版本内容 JSON（ScoringWorker 调模型前组装）。 */
+    record ScoringInputRow(String reportType, String contentJson) {}
+
+    ScoringInputRow selectScoringInput(
+            @Param("reportId") long reportId, @Param("versionId") long versionId);
 }
