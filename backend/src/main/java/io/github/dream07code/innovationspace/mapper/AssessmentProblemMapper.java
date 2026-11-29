@@ -3,6 +3,7 @@ package io.github.dream07code.innovationspace.mapper;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import io.github.dream07code.innovationspace.entity.AssessmentProblem;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.apache.ibatis.annotations.Mapper;
 import org.apache.ibatis.annotations.Param;
@@ -18,7 +19,7 @@ public interface AssessmentProblemMapper extends BaseMapper<AssessmentProblem> {
      * 题库分页：一页整行一次查出（列表条目与详情同构，不再逐题回查）。
      *
      * @param studentMode 学生视角：只看已发布 + 本人 AI 专属题（mine=true 时只看本人）
-     * @param status      管理视角的状态筛选；学生视角忽略（固定 PUBLISHED）
+     * @param status      管理视角的状态过滤；学生视角忽略（固定 PUBLISHED）
      */
     Page<AssessmentProblem> selectProblemPage(
             Page<AssessmentProblem> page,
@@ -29,4 +30,11 @@ public interface AssessmentProblemMapper extends BaseMapper<AssessmentProblem> {
             @Param("difficulty") String difficulty,
             @Param("ids") List<Long> ids,
             @Param("terms") List<String> terms);
+
+    /** 发布考核时要连带发布的挂题 DRAFT 编程题 id（按条目 position 排序，审计逐题写入）。 */
+    List<Long> selectDraftProblemIdsByAssessment(@Param("assessmentId") long assessmentId);
+
+    /** 发布考核时把挂着的 DRAFT 编程题置为 PUBLISHED，返回更新数。 */
+    int publishDraftProblemsByAssessment(
+            @Param("assessmentId") long assessmentId, @Param("now") LocalDateTime now);
 }

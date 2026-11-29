@@ -3,7 +3,6 @@ package io.github.dream07code.innovationspace.scheduler;
 import static org.junit.jupiter.api.Assertions.*;
 
 import io.github.dream07code.innovationspace.common.api.PageResult;
-import io.github.dream07code.innovationspace.security.IdempotencyService;
 import io.github.dream07code.innovationspace.security.IdempotentResponse;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AnswerSheetService;
@@ -64,7 +63,7 @@ class QuizAnswerSheetSchedulerTest {
         int closed;
 
         @Override
-        public IdempotencyService.StoredResponse create(
+        public IdempotentResponse<Map<String, Object>> create(
                 Map<String, Object> request, SessionPrincipal actor, String key) {
             throw new UnsupportedOperationException();
         }
@@ -75,7 +74,7 @@ class QuizAnswerSheetSchedulerTest {
         }
 
         @Override
-        public Map<String, Object> list(
+        public PageResult<Map<String, Object>> list(
                 SessionPrincipal actor, int page, int size, String status, String directionValue) {
             throw new UnsupportedOperationException();
         }
@@ -87,7 +86,7 @@ class QuizAnswerSheetSchedulerTest {
         }
 
         @Override
-        public IdempotencyService.StoredResponse command(
+        public IdempotentResponse<Map<String, Object>> command(
                 long id, Map<String, Object> request, SessionPrincipal actor, String key, String action) {
             throw new UnsupportedOperationException();
         }
@@ -99,7 +98,7 @@ class QuizAnswerSheetSchedulerTest {
         }
 
         @Override
-        public IdempotencyService.StoredResponse publishResults(
+        public IdempotentResponse<Map<String, Object>> publishResults(
                 long id, Map<String, Object> request, SessionPrincipal actor, String key) {
             throw new UnsupportedOperationException();
         }

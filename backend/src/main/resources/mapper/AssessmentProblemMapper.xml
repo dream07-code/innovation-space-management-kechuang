@@ -37,4 +37,25 @@
         </if>
         ORDER BY id DESC
     </select>
+
+    <!-- 发布考核时要连带发布的挂题 DRAFT 编程题 id（按条目 position 排序）。 -->
+    <select id="selectDraftProblemIdsByAssessment" resultType="java.lang.Long">
+        SELECT p.id
+        FROM assessment_problem p
+                 JOIN assessment_item i ON i.problem_id = p.id
+        WHERE i.assessment_id = #{assessmentId}
+          AND p.status = 'DRAFT'
+        ORDER BY i.position
+    </select>
+
+    <!-- 发布考核联动：挂着的 DRAFT 编程题置为 PUBLISHED（乐观锁 version +1）。 -->
+    <update id="publishDraftProblemsByAssessment">
+        UPDATE assessment_problem p
+                 JOIN assessment_item i ON i.problem_id = p.id
+        SET p.status = 'PUBLISHED',
+            p.version = p.version + 1,
+            p.updated_at = #{now}
+        WHERE i.assessment_id = #{assessmentId}
+          AND p.status = 'DRAFT'
+    </update>
 </mapper>

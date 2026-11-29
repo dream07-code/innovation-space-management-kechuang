@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.QuizQuestionMapper">
+
+    <!-- 客观题分页：id 精准回填（考核详情挂题）、类型、状态（缺省排除 RETIRED）、题干关键词。
+         口径与旧实现逐字一致，id DESC 分页。 -->
+    <select id="selectQuestionPage" resultType="io.github.dream07code.innovationspace.entity.QuizQuestion">
+        SELECT *
+        FROM quiz_question
+        WHERE 1 = 1
+        <if test="ids != null and ids.size() > 0">
+            AND id IN
+            <foreach collection="ids" item="qid" open="(" separator="," close=")">#{qid}</foreach>
+        </if>
+        <if test="type != null">AND type = #{type}</if>
+        <choose>
+            <when test="status != null">AND status = #{status}</when>
+            <otherwise>AND status &lt;&gt; 'RETIRED'</otherwise>
+        </choose>
+        <if test="keyword != null and keyword != ''">
+            AND stem LIKE CONCAT('%', #{keyword}, '%')
+        </if>
+        ORDER BY id DESC
+    </select>
+
+    <!-- 发布考核联动：挂着的 DRAFT 客观题置为 PUBLISHED。 -->
+    <update id="publishDraftQuestionsByAssessment">
+        UPDATE quiz_question q
+                 JOIN assessment_item i ON i.question_id = q.id
+        SET q.status = 'PUBLISHED',
+            q.updated_at = #{now}
+        WHERE i.assessment_id = #{assessmentId}
+          AND q.status = 'DRAFT'
+    </update>
+</mapper>
