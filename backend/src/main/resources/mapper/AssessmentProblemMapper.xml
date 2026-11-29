@@ -58,4 +58,33 @@
         WHERE i.assessment_id = #{assessmentId}
           AND p.status = 'DRAFT'
     </update>
+
+    <!-- 批改报告推荐：同考核内同难度的下一道公开题（按条目顺序优先）。 -->
+    <select id="selectNextProblemInAssessment" resultType="io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper$NextProblemRow">
+        SELECT p.id         AS id,
+               p.title      AS title,
+               p.difficulty AS difficulty
+        FROM assessment_problem p
+                 JOIN assessment_item i ON i.problem_id = p.id
+        WHERE i.assessment_id = #{assessmentId}
+          AND i.item_type = 'PROGRAM'
+          AND p.status = 'PUBLISHED'
+          AND p.difficulty = #{difficulty}
+          AND p.id &lt;&gt; #{excludeProblemId}
+        ORDER BY i.position
+        LIMIT 1
+    </select>
+
+    <!-- 批改报告推荐：全题库同难度的下一道公开题（按 id 升序）。 -->
+    <select id="selectNextProblemByDifficulty" resultType="io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper$NextProblemRow">
+        SELECT id         AS id,
+               title      AS title,
+               difficulty AS difficulty
+        FROM assessment_problem
+        WHERE status = 'PUBLISHED'
+          AND difficulty = #{difficulty}
+          AND id &lt;&gt; #{excludeProblemId}
+        ORDER BY id
+        LIMIT 1
+    </select>
 </mapper>

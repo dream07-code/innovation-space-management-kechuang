@@ -1,0 +1,97 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.TutorLearningProfileMapper">
+
+    <!-- 做题活动口径 = 考核提交 + 题库练习，两者按「本人 + 题目」并成一条流再分组：
+         - 只算已判出结论的：还在判题中的提交既不算学会也不算没学会；
+         - 同一题无论提交几次、练习几次，都只算一题，通过 = 任意一次 ACCEPTED；
+         - 提交数只算考核提交（kind=1）：练习是「试跑」，不产生提交记录；
+         - 练习不产生成绩，因此这个口径只影响活动指标，不影响「已发布成绩均分」。 -->
+    <select id="selectAttemptedProblems" resultType="io.github.dream07code.innovationspace.mapper.TutorLearningProfileMapper$AttemptedRow">
+        SELECT p.id         AS id,
+               p.title      AS title,
+               p.difficulty AS difficulty,
+               p.tags       AS tags,
+               SUM(a.kind)  AS submissions,
+               MAX(a.accepted) AS accepted,
+               MAX(a.occurred_at) AS lastSubmittedAt
+        FROM (
+            SELECT s.problem_id, 1 AS kind,
+                   CASE WHEN j.verdict = 'ACCEPTED' THEN 1 ELSE 0 END AS accepted,
+                   s.submitted_at AS occurred_at
+            FROM assessment_submission s
+                     LEFT JOIN oj_judge_result j ON j.submission_id = s.id
+            WHERE s.member_id = #{memberId}
+              AND s.status IN ('JUDGED', 'FAILED', 'NEEDS_REVIEW')
+            UNION ALL
+            SELECT pa.problem_id, 0 AS kind,
+                   CASE WHEN pa.verdict = 'ACCEPTED' THEN 1 ELSE 0 END,
+                   pa.created_at
+            FROM problem_practice_attempt pa
+            WHERE pa.member_id = #{memberId}
+        ) a
+                 JOIN assessment_problem p ON p.id = a.problem_id
+        GROUP BY p.id, p.title, p.difficulty, p.tags
+        ORDER BY p.id
+    </select>
+
+    <!-- 练习判题单独计数：不写 assessment_submission，也就不该出现在「提交次数」里。 -->
+    <select id="selectPracticeAttemptCount" resultType="int">
+        SELECT COUNT(*)
+        FROM problem_practice_attempt
+        WHERE member_id = #{memberId}
+    </select>
+
+    <!-- 与成绩页同一口径：一份考核算一个分（每题最后一次提交的 final_score 之和 + 客观题答题卡分），
+         再对已发布的考核求平均；不能直接 AVG(提交 final_score)，同一题多次提交会被重复计入。 -->
+    <select id="selectAveragePublishedScore" resultType="java.lang.Integer">
+        SELECT ROUND(AVG(t.total_score))
+        FROM (
+            SELECT a.id,
+                   COALESCE(SUM(r.final_score), 0) + COALESCE(MAX(sh.total_score), 0) AS total_score
+            FROM assessment a
+                     LEFT JOIN (
+                SELECT s.assessment_id, s.id AS submission_id,
+                       ROW_NUMBER() OVER (PARTITION BY s.assessment_id, s.problem_id
+                           ORDER BY s.submitted_at DESC, s.id DESC) AS rn
+                FROM assessment_submission s
+                WHERE s.member_id = #{memberId}
+            ) l ON l.assessment_id = a.id AND l.rn = 1
+                     LEFT JOIN assessment_result r ON r.submission_id = l.submission_id
+                     LEFT JOIN assessment_answer_sheet sh
+                               ON sh.assessment_id = a.id AND sh.member_id = #{memberId2}
+            WHERE a.results_published_at IS NOT NULL
+              AND (l.submission_id IS NOT NULL OR sh.total_score IS NOT NULL)
+            GROUP BY a.id
+        ) t
+    </select>
+
+    <!-- 公开题库候选题（推荐练习用），按 id 升序取前 limit 个。 -->
+    <select id="selectPublishedProblems" resultType="io.github.dream07code.innovationspace.mapper.TutorLearningProfileMapper$CandidateRow">
+        SELECT id         AS id,
+               title      AS title,
+               difficulty AS difficulty,
+               tags       AS tags
+        FROM assessment_problem
+        WHERE status = 'PUBLISHED'
+        ORDER BY id
+        LIMIT #{limit}
+    </select>
+
+    <!-- 画像快照 upsert：member_id 唯一键冲突时原位覆盖（与旧实现逐字一致）。 -->
+    <insert id="upsertProfile">
+        INSERT INTO tutor_learning_profile(member_id, attempted_problems, passed_problems, pass_rate,
+            submission_count, average_score, last_submitted_at, weak_points, recommendations, snapshot_at)
+        VALUES (#{memberId}, #{attemptedProblems}, #{passedProblems}, #{passRate},
+            #{submissionCount}, #{averageScore}, #{lastSubmittedAt}, #{weakPoints}, #{recommendations}, #{snapshotAt})
+        ON DUPLICATE KEY UPDATE attempted_problems = VALUES(attempted_problems),
+                                passed_problems = VALUES(passed_problems),
+                                pass_rate = VALUES(pass_rate),
+                                submission_count = VALUES(submission_count),
+                                average_score = VALUES(average_score),
+                                last_submitted_at = VALUES(last_submitted_at),
+                                weak_points = VALUES(weak_points),
+                                recommendations = VALUES(recommendations),
+                                snapshot_at = VALUES(snapshot_at)
+    </insert>
+</mapper>

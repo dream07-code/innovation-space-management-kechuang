@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.TutorConversationEntityMapper">
+
+    <!-- 单个会话：挂题标题与消息条数用同一条 SQL 带出来，避免列表里每行再查一次库。 -->
+    <select id="selectConversationSummary" resultType="io.github.dream07code.innovationspace.mapper.TutorConversationEntityMapper$ConversationSummaryRow">
+        SELECT c.id         AS id,
+               c.member_id  AS memberId,
+               c.title      AS title,
+               c.problem_id AS problemId,
+               c.created_at AS createdAt,
+               c.updated_at AS updatedAt,
+               p.title      AS problemTitle,
+               (SELECT COUNT(*) FROM tutor_message m WHERE m.conversation_id = c.id) AS messageCount
+        FROM tutor_conversation c
+                 LEFT JOIN assessment_problem p ON p.id = c.problem_id
+        WHERE c.id = #{id}
+    </select>
+
+    <!-- 本人会话列表：最近更新在前，同刻按 id 倒序。 -->
+    <select id="selectConversationSummariesByMember" resultType="io.github.dream07code.innovationspace.mapper.TutorConversationEntityMapper$ConversationSummaryRow">
+        SELECT c.id         AS id,
+               c.member_id  AS memberId,
+               c.title      AS title,
+               c.problem_id AS problemId,
+               c.created_at AS createdAt,
+               c.updated_at AS updatedAt,
+               p.title      AS problemTitle,
+               (SELECT COUNT(*) FROM tutor_message m WHERE m.conversation_id = c.id) AS messageCount
+        FROM tutor_conversation c
+                 LEFT JOIN assessment_problem p ON p.id = c.problem_id
+        WHERE c.member_id = #{memberId}
+        ORDER BY c.updated_at DESC, c.id DESC
+        LIMIT #{limit} OFFSET #{offset}
+    </select>
+</mapper>

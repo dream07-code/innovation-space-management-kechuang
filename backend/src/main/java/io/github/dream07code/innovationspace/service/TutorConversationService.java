@@ -1,6 +1,7 @@
 package io.github.dream07code.innovationspace.service;
 
-import io.github.dream07code.innovationspace.security.IdempotencyService;
+import io.github.dream07code.innovationspace.common.api.PageResult;
+import io.github.dream07code.innovationspace.security.IdempotentResponse;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import java.util.Map;
 
@@ -15,21 +16,21 @@ import java.util.Map;
  */
 public interface TutorConversationService {
 
-  /** 新建会话；problemId 可空，空表示纯知识点问答。走幂等键。 */
-  IdempotencyService.StoredResponse create(
-      Map<String, Object> request, SessionPrincipal actor, String key);
+    /** 新建会话；problemId 可空，空表示纯知识点问答。走幂等键。 */
+    IdempotentResponse<Map<String, Object>> create(
+            Map<String, Object> request, SessionPrincipal actor, String key);
 
-  /** 本人会话列表，最近更新在前。 */
-  Map<String, Object> list(SessionPrincipal actor, int page, int size);
+    /** 本人会话列表，最近更新在前。 */
+    PageResult<Map<String, Object>> list(SessionPrincipal actor, int page, int size);
 
-  /** 一个会话的元信息与消息（按时间正序）。 */
-  Map<String, Object> messages(long conversationId, SessionPrincipal actor);
+    /** 一个会话的元信息与消息（按时间正序）。 */
+    Map<String, Object> messages(long conversationId, SessionPrincipal actor);
 
-  /** 重命名会话。 */
-  Map<String, Object> rename(
-      long conversationId, Map<String, Object> request, SessionPrincipal actor);
+    /** 重命名会话。 */
+    Map<String, Object> rename(
+            long conversationId, Map<String, Object> request, SessionPrincipal actor);
 
-  /** 删除会话，消息级联删除。走幂等键。 */
-  IdempotencyService.StoredResponse delete(
-      long conversationId, SessionPrincipal actor, String key);
+    /** 删除会话，消息级联删除。走幂等键。 */
+    IdempotentResponse<Map<String, Object>> delete(
+            long conversationId, SessionPrincipal actor, String key);
 }

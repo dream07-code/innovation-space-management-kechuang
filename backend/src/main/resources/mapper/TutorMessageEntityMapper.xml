@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN" "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="io.github.dream07code.innovationspace.mapper.TutorMessageEntityMapper">
+
+    <!-- 最近消息：子查询倒序取 limit 条，外层翻回正序；历史只需要最近若干轮。 -->
+    <select id="selectRecentMessages" resultType="io.github.dream07code.innovationspace.mapper.TutorMessageEntityMapper$MessageRow">
+        SELECT id, role, content, created_at AS createdAt
+        FROM (
+            SELECT id, role, content, created_at
+            FROM tutor_message
+            WHERE conversation_id = #{conversationId}
+            ORDER BY id DESC
+            LIMIT #{limit}
+        ) recent
+        ORDER BY id ASC
+    </select>
+</mapper>
