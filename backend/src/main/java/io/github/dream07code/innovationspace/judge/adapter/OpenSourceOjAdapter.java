@@ -4,8 +4,8 @@ import io.github.dream07code.innovationspace.judge.OjJudgeResult;
 import io.github.dream07code.innovationspace.judge.OjSubmission;
 
 public class OpenSourceOjAdapter implements OjAdapter {
-  @Override
-  public OjJudgeResult judge(OjSubmission submission) {
-    throw new UnsupportedOperationException("Open-source OJ adapter selected during implementation");
-  }
+    @Override
+    public OjJudgeResult judge(OjSubmission submission) {
+        throw new UnsupportedOperationException("Open-source OJ adapter selected during implementation");
+    }
 }

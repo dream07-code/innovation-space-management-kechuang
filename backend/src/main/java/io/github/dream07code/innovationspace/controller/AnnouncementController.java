@@ -22,32 +22,32 @@ import org.springframework.web.bind.annotation.RestController;
 @RestController
 @RequestMapping("/api/v1/announcements")
 public class AnnouncementController {
-  private final AnnouncementService announcements;
+    private final AnnouncementService announcements;
 
-  public AnnouncementController(AnnouncementService announcements) {
-    this.announcements = announcements;
-  }
+    public AnnouncementController(AnnouncementService announcements) {
+        this.announcements = announcements;
+    }
 
-  @GetMapping
-  public ApiResponse<AnnouncementListVO> list(@CurrentUser SessionPrincipal actor) {
-    return ApiResponse.success(announcements.list(actor));
-  }
+    @GetMapping
+    public ApiResponse<AnnouncementListVO> list(@CurrentUser SessionPrincipal actor) {
+        return ApiResponse.success(announcements.list(actor));
+    }
 
-  @PostMapping
-  public ResponseEntity<ApiResponse<AnnouncementVO>> create(
-      @Valid @RequestBody AnnouncementCreateRequest request,
-      @RequestHeader("Idempotency-Key") String key,
-      @CurrentUser SessionPrincipal actor) {
-    IdempotentResponse<AnnouncementVO> result = announcements.create(request, actor, key);
-    return ResponseEntity.status(result.status()).body(result.body());
-  }
+    @PostMapping
+    public ResponseEntity<ApiResponse<AnnouncementVO>> create(
+            @Valid @RequestBody AnnouncementCreateRequest request,
+            @RequestHeader("Idempotency-Key") String key,
+            @CurrentUser SessionPrincipal actor) {
+        IdempotentResponse<AnnouncementVO> result = announcements.create(request, actor, key);
+        return ResponseEntity.status(result.status()).body(result.body());
+    }
 
-  @PostMapping("/{announcementId}/withdraw")
-  public ResponseEntity<ApiResponse<AnnouncementVO>> withdraw(
-      @PathVariable long announcementId,
-      @RequestHeader("Idempotency-Key") String key,
-      @CurrentUser SessionPrincipal actor) {
-    IdempotentResponse<AnnouncementVO> result = announcements.withdraw(announcementId, actor, key);
-    return ResponseEntity.status(result.status()).body(result.body());
-  }
+    @PostMapping("/{announcementId}/withdraw")
+    public ResponseEntity<ApiResponse<AnnouncementVO>> withdraw(
+            @PathVariable long announcementId,
+            @RequestHeader("Idempotency-Key") String key,
+            @CurrentUser SessionPrincipal actor) {
+        IdempotentResponse<AnnouncementVO> result = announcements.withdraw(announcementId, actor, key);
+        return ResponseEntity.status(result.status()).body(result.body());
+    }
 }

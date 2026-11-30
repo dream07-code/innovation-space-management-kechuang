@@ -6,14 +6,14 @@ import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 
 @Configuration(proxyBeanMethods = false)
 public class SchemaReadinessConfiguration implements WebMvcConfigurer {
-  private final SchemaReadinessInterceptor interceptor;
+    private final SchemaReadinessInterceptor interceptor;
 
-  public SchemaReadinessConfiguration(SchemaReadinessInterceptor interceptor) {
-    this.interceptor = interceptor;
-  }
+    public SchemaReadinessConfiguration(SchemaReadinessInterceptor interceptor) {
+        this.interceptor = interceptor;
+    }
 
-  @Override
-  public void addInterceptors(InterceptorRegistry registry) {
-    registry.addInterceptor(interceptor);
-  }
+    @Override
+    public void addInterceptors(InterceptorRegistry registry) {
+        registry.addInterceptor(interceptor);
+    }
 }

@@ -8,17 +8,17 @@ import org.springframework.web.servlet.HandlerInterceptor;
 
 @Component
 public class SchemaReadinessInterceptor implements HandlerInterceptor {
-  private final DatabaseSchemaGuard guard;
+    private final DatabaseSchemaGuard guard;
 
-  public SchemaReadinessInterceptor(DatabaseSchemaGuard guard) {
-    this.guard = guard;
-  }
+    public SchemaReadinessInterceptor(DatabaseSchemaGuard guard) {
+        this.guard = guard;
+    }
 
-  @Override
-  public boolean preHandle(
-      HttpServletRequest request, HttpServletResponse response, Object handler) {
-    if (request.getRequestURI().substring(request.getContextPath().length()).startsWith("/api/v1/")
-        && handler instanceof HandlerMethod) guard.requireCurrentSchema();
-    return true;
-  }
+    @Override
+    public boolean preHandle(
+            HttpServletRequest request, HttpServletResponse response, Object handler) {
+        if (request.getRequestURI().substring(request.getContextPath().length()).startsWith("/api/v1/")
+                && handler instanceof HandlerMethod) guard.requireCurrentSchema();
+        return true;
+    }
 }
