@@ -57,6 +57,16 @@ public interface ReportMapper extends BaseMapper<Report> {
 
     int sumDeltaByReport(@Param("reportId") long reportId);
 
+    /** 积分合计批量行：一次 IN 查出多份报告的 point_ledger 合计（列表页用，消除逐行 SUM 的 N+1）。 */
+    record DeltaSumRow(Long reportId, Integer total) {}
+
+    List<DeltaSumRow> selectDeltaSums(@Param("reportIds") List<Long> reportIds);
+
+    /** 版本内容批量行：一次取出多份报告当前版本的内容 JSON。 */
+    record ContentRow(Long reportId, Long version, String contentJson) {}
+
+    List<ContentRow> selectContents(@Param("rows") List<ReportListRow> rows);
+
     /** 评分输入行：报告类型 + 版本内容 JSON（ScoringWorker 调模型前组装）。 */
     record ScoringInputRow(String reportType, String contentJson) {}
 

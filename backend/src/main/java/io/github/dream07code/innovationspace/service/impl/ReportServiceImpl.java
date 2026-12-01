@@ -372,10 +372,79 @@ public class ReportServiceImpl implements ReportService {
                 status == null || status.isBlank() ? null : status,
                 scoreStatus == null || scoreStatus.isBlank() ? null : scoreStatus);
         var items = new ArrayList<Map<String, Object>>();
+        // 一页报告的积分合计与版本内容批量取回，主体与成员姓名已在分页行内，消除列表 N+1。
+        var ids = new ArrayList<Long>();
         for (var row : result.getRecords()) {
-            items.add(response(row.id()));
+            ids.add(row.id());
+        }
+        var deltaSums = new java.util.HashMap<Long, Integer>();
+        if (!ids.isEmpty()) {
+            for (var delta : reports.selectDeltaSums(ids)) {
+                deltaSums.put(delta.reportId(), delta.total());
+            }
+        }
+        var contents = new java.util.HashMap<Long, Map<String, Object>>();
+        if (!ids.isEmpty()) {
+            for (var contentRow : reports.selectContents(result.getRecords())) {
+                contents.put(contentRow.reportId(), parseContent(contentRow.contentJson()));
+            }
+        }
+        for (var row : result.getRecords()) {
+            items.add(
+                    listResponse(
+                            row,
+                            deltaSums.getOrDefault(row.id(), 0),
+                            contents.get(row.id())));
         }
         return PageResult.of(items, page, size, result.getTotal());
+    }
+
+    /** 列表行响应：与详情 buildResponse 同键序同口径，但不再逐行回查成员/积分/版本。 */
+    private Map<String, Object> listResponse(
+            ReportMapper.ReportListRow row, int deltaSum, Map<String, Object> content) {
+        ReportType type = ReportType.valueOf(row.reportType());
+        var out = new LinkedHashMap<String, Object>();
+        out.put("id", String.valueOf(row.id()));
+        out.put("memberId", String.valueOf(row.memberId()));
+        out.put("memberName", row.memberName());
+        out.put("memberStudentNo", row.memberStudentNo());
+        out.put("directionId", String.valueOf(row.directionId()));
+        out.put("status", row.status());
+        out.put("version", row.currentVersion());
+        out.put("scoreStatus", row.scoreStatus());
+        out.put("awardedPoints", deltaSum);
+        out.put("finalScore", row.finalScore());
+        out.put("scoreReason", row.scoreReason());
+        out.put("firstSubmittedAt", TimeFormat.toOffset(row.firstSubmittedAt()));
+        out.put("updatedAt", TimeFormat.toOffset(row.updatedAt()));
+        Instant editableUntil = row.editableUntil() == null
+                ? periodEnd(type, row).atZone(BUSINESS_ZONE).toInstant()
+                : row.editableUntil().toInstant(ZoneOffset.UTC);
+        out.put("editable", periods.isEditable(
+                ReportStatus.valueOf(row.status()), editableUntil, clock.instant()));
+        out.put("editableUntil", OFFSET_FORMAT.format(editableUntil.atZone(BUSINESS_ZONE)));
+        out.put("ruleVersion", row.rubricVersion());
+        if (type == ReportType.DAILY) {
+            out.put("reportDate", dateStr(row.reportDate()));
+        } else {
+            out.put("weekStart", dateStr(row.weekStart()));
+            out.put("weekEnd", dateStr(row.weekEnd()));
+        }
+        out.putAll(content == null ? Map.<String, Object>of() : content);
+        return out;
+    }
+
+    /** 版本内容 JSON 解析（与单条详情共用口径：坏数据直接 500，不静默丢弃）。 */
+    private Map<String, Object> parseContent(String contentJson) {
+        if (contentJson == null) {
+            return Map.of();
+        }
+        try {
+            return Jsons.fromJson(
+                    contentJson, new tools.jackson.core.type.TypeReference<Map<String, Object>>() {});
+        } catch (Exception error) {
+            throw new IllegalStateException("Stored report content is invalid");
+        }
     }
 
     // ---- 响应组装 ----
@@ -664,6 +733,11 @@ public class ReportServiceImpl implements ReportService {
 
     private LocalDateTime periodEnd(ReportType type, Report row) {
         LocalDate day = type == ReportType.DAILY ? row.getReportDate() : row.getWeekEnd();
+        return day.atTime(23, 59, 59).atZone(BUSINESS_ZONE).toLocalDateTime();
+    }
+
+    private LocalDateTime periodEnd(ReportType type, ReportMapper.ReportListRow row) {
+        LocalDate day = type == ReportType.DAILY ? row.reportDate() : row.weekEnd();
         return day.atTime(23, 59, 59).atZone(BUSINESS_ZONE).toLocalDateTime();
     }
 

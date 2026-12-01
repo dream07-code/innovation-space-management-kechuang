@@ -34,7 +34,7 @@
             </when>
             <when test="leader">
                 <choose>
-                    <when test="scopes.size() > 0">
+                    <when test="scopes != null and scopes.size() > 0">
                         AND (r.member_id = #{scopeMemberId}
                             OR (r.status = 'SUBMITTED' AND r.direction_id IN
                             <foreach collection="scopes" item="d" open="(" separator="," close=")">#{d}</foreach>))
@@ -59,6 +59,28 @@
 
     <select id="sumDeltaByReport" resultType="int">
         SELECT COALESCE(SUM(delta), 0) FROM point_ledger WHERE report_id = #{reportId}
+    </select>
+
+    <!-- 积分合计批量：一页报告一次 IN 查出（消除列表逐行 SUM 的 N+1）。 -->
+    <select id="selectDeltaSums" resultType="io.github.dream07code.innovationspace.mapper.ReportMapper$DeltaSumRow">
+        SELECT report_id AS reportId,
+               COALESCE(SUM(delta), 0) AS total
+        FROM point_ledger
+        WHERE report_id IN
+        <foreach collection="reportIds" item="rid" open="(" separator="," close=")">#{rid}</foreach>
+        GROUP BY report_id
+    </select>
+
+    <!-- 版本内容批量：MySQL 行构造元组 IN，一页报告当前版本的内容一次取出。 -->
+    <select id="selectContents" resultType="io.github.dream07code.innovationspace.mapper.ReportMapper$ContentRow">
+        SELECT report_id AS reportId,
+               version   AS version,
+               content_json AS contentJson
+        FROM report_version
+        WHERE (report_id, version) IN
+        <foreach collection="rows" item="row" open="(" separator="," close=")">
+            (#{row.id}, #{row.currentVersion})
+        </foreach>
     </select>
 
     <!-- 评分输入：报告类型 + 当前版本内容 JSON（ScoringWorker 调模型前组装）。 -->

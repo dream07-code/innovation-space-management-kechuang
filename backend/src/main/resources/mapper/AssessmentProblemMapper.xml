@@ -25,7 +25,7 @@
             </otherwise>
         </choose>
         <if test="difficulty != null">AND difficulty = #{difficulty}</if>
-        <if test="terms.size() > 0">
+        <if test="terms != null and terms.size() > 0">
             AND (
             <foreach collection="terms" item="term" separator=" OR ">
                 (title LIKE CONCAT('%', #{term}, '%')
