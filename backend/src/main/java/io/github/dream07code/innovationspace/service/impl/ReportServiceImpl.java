@@ -648,7 +648,11 @@ public class ReportServiceImpl implements ReportService {
     }
 
     private String reportPath(long id) {
-        return ReportType.valueOf(reports.selectById(id).getReportType()) == ReportType.DAILY
+        // 幂等键的路径里要带报告类型，所以先查一次；查不到就是 404，
+        // 不能直接链式 .getReportType()（对不存在的 id 会 NPE → 500）。
+        Report row = reports.selectById(id);
+        if (row == null) throw ApiException.notFound();
+        return ReportType.valueOf(row.getReportType()) == ReportType.DAILY
                 ? "daily-reports" : "weekly-reports";
     }
 
