@@ -52,7 +52,7 @@
 >
 > ```bash
 > TOKEN=$(grep '^AUTHN_TOKEN=' ../deploy/judge0/judge0.conf | cut -d= -f2)
-> java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar \
+> java -jar target/innovation-space-backend-1.0.0.jar \
 >   --spring.config.additional-location=file:D:/develop/.local/innovation/config/ \
 >   --server.port=8081 --app.oj.provider=judge0 \
 >   --app.oj.base-url=http://127.0.0.1:2358 --app.oj.api-token=$TOKEN \

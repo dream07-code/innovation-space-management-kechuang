@@ -140,14 +140,14 @@ export SPRING_PROFILES_ACTIVE=dev
 ./mvnw clean package -DskipTests
 
 # 受控迁移：只跑 Flyway 建表，不启动 HTTP
-java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar --app.migration.mode=migrate
+java -jar target/innovation-space-backend-1.0.0.jar --app.migration.mode=migrate
 
 # 初始化管理员（非 HTTP 维护模式，缺变量直接失败）
 ADMIN_ACCOUNT=admin ADMIN_PASSWORD='<强口令>' ADMIN_DISPLAY_NAME='管理员' \
-  java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar --app.bootstrap.mode=admin
+  java -jar target/innovation-space-backend-1.0.0.jar --app.bootstrap.mode=admin
 
 # 正常启动
-java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar
+java -jar target/innovation-space-backend-1.0.0.jar
 ```
 
 健康检查 `http://127.0.0.1:8080/actuator/health`；`dev` 环境接口文档 `http://127.0.0.1:8080/doc.html`。

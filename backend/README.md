@@ -64,7 +64,7 @@ java -version                  # 必须为 Java 21
 
 export SPRING_PROFILES_ACTIVE=dev
 # 必须先注入上节的 DB_*。
-java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar
+java -jar target/innovation-space-backend-1.0.0.jar
 # 开发时也可用 ./mvnw spring-boot:run
 ```
 
@@ -116,7 +116,7 @@ java -cp "target/test-classes:target/classes:$(cat target/test-classpath.txt)" \
 
 ```bash
 # 先注入 DB_*，目标必须是明确的独立开发库或部署库。
-java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar --app.migration.mode=migrate
+java -jar target/innovation-space-backend-1.0.0.jar --app.migration.mode=migrate
 ```
 
 也可以直接使用可执行 JAR 加 `--app.migration.mode=migrate`；该模式只执行 Flyway、不启动 HTTP。迁移成功后再按普通方式启动服务。没有迁移的数据库健康为 `DOWN/503`，业务请求为 `503 SERVICE_UNAVAILABLE`，不会自动建表。

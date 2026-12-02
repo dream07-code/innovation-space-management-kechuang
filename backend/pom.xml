@@ -11,7 +11,7 @@
     </parent>
     <groupId>io.github.dream07code</groupId>
     <artifactId>innovation-space-backend</artifactId>
-    <version>0.1.0-SNAPSHOT</version>
+    <version>1.0.0</version>
     <name>Innovation Space Backend</name>
     <description>College innovation space management backend</description>
     <properties>

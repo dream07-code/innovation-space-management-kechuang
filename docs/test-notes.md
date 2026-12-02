@@ -179,10 +179,10 @@ export REPORT_POINTS_POLICY_STATUS=READY
 
 # 3) 构建 + 迁移 + 建管理员
 cd backend && ./mvnw -B -s <mirror-settings.xml> package -DskipTests
-java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar --app.migration.mode=migrate
+java -jar target/innovation-space-backend-1.0.0.jar --app.migration.mode=migrate
 ADMIN_ACCOUNT=admin ADMIN_PASSWORD=<现场生成> ADMIN_DISPLAY_NAME=学院管理员 \
-  java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar --app.bootstrap.mode=admin
-java -jar target/innovation-space-backend-0.1.0-SNAPSHOT.jar &
+  java -jar target/innovation-space-backend-1.0.0.jar --app.bootstrap.mode=admin
+java -jar target/innovation-space-backend-1.0.0.jar &
 
 # 4) 前端（代理指向 8081，不改配置）
 cd ../frontend && corepack pnpm install
