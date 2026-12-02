@@ -341,7 +341,8 @@ public class MemberServiceImpl implements MemberService {
     @Override
     public MemberVO addPoints(long id, MemberPointsRequest request, SessionPrincipal actor) {
         MemberScopePolicy.admin(actor);
-        int amount = request.points();
+        // 小数与超范围已在 DTO 的 @Digits/@DecimalMax 拦掉；这里取精确整数。
+        int amount = request.points().intValueExact();
         return tx.execute(status -> {
             MemberRow before = access.lockedRow(id);
             if (!"STUDENT".equals(before.role())) {

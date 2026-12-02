@@ -35,6 +35,8 @@
             </when>
             <when test="role == 'STUDENT'">
                 AND a.direction_id = #{selfDirectionId}
+                <!-- 草稿对学生一律不可见，参加过也不例外（否则提前泄露未发布考核）。 -->
+                AND a.status &lt;&gt; 'DRAFT'
                 AND (a.status = 'PUBLISHED'
                     OR EXISTS(SELECT 1 FROM assessment_submission s
                               WHERE s.assessment_id = a.id AND s.member_id = #{selfMemberId})

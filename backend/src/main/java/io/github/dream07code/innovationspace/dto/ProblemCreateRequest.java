@@ -20,12 +20,14 @@ public record ProblemCreateRequest(
         @NotBlank(message = "题面不能为空") @Size(max = 20000, message = "题面最长 20000 字符") String description,
         @NotBlank(message = "输入格式不能为空") @Size(max = 5000, message = "输入格式最长 5000 字符") String inputFormat,
         @NotBlank(message = "输出格式不能为空") @Size(max = 5000, message = "输出格式最长 5000 字符") String outputFormat,
-        @NotEmpty(message = "示例不能为空") @Size(max = 20, message = "示例最多 20 个")
+        // 旧契约只要求“是数组、最多 20 条”：空数组合法（导入题常见 examples: []），
+        // 服务层 examples() 也按此口径，这里不能收紧成 @NotEmpty。
+        @NotNull(message = "示例不能为空") @Size(max = 20, message = "示例最多 20 个")
                 List<@NotNull ProblemExampleRequest> examples,
         @NotBlank(message = "难度不能为空")
                 @Pattern(regexp = "EASY|MEDIUM|HARD", message = "难度只能是 EASY、MEDIUM 或 HARD")
                 String difficulty,
-        @NotEmpty(message = "标签不能为空") @Size(max = 20, message = "标签最多 20 个")
+        @NotNull(message = "标签不能为空") @Size(max = 20, message = "标签最多 20 个")
                 List<@NotBlank @Size(max = 40, message = "单个标签最长 40 字符") String> tags,
         @NotNull(message = "时间限制不能为空")
                 @Min(value = 100, message = "时间限制必须在 100 到 30000 毫秒之间")

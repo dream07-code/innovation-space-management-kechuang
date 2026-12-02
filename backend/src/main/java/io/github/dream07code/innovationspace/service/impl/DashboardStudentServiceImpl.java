@@ -72,9 +72,14 @@ public class DashboardStudentServiceImpl implements DashboardStudentService {
 
     private StudentOverviewVO overview(long memberId, StudentMemberRow member, DashboardRange range) {
         var last = dashboard.selectLastReportTimes(memberId);
+        // 该查询是聚合（MAX…），恒返回一行；学生从未提交过报告时整行全 NULL，
+        // 而 MyBatis 对“所有映射列都为 null”的记录返回 null（returnInstanceForEmptyRow 默认 false），
+        // 所以这里必须按“没有上次提交”处理，不能直接链式取值。
+        var lastDaily = last == null ? null : last.lastDaily();
+        var lastWeekly = last == null ? null : last.lastWeekly();
         LocalDate today = range.toInclusive();
-        Integer daysSinceDaily = daysSince(last.lastDaily(), today);
-        Integer daysSinceWeekly = daysSince(last.lastWeekly(), today);
+        Integer daysSinceDaily = daysSince(lastDaily, today);
+        Integer daysSinceWeekly = daysSince(lastWeekly, today);
         var ranks = ranking(memberId, member.directionId(), "ACTIVE".equals(member.membershipStatus()));
         return new StudentOverviewVO(
                 ledger.sumDelta(memberId, null, null),
