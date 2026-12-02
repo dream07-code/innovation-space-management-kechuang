@@ -14,7 +14,7 @@ vi.mock('@/api/modules/oj', () => ({
   listAssessmentSubmissions: mocks.listAssessmentSubmissions,
   getSubmissionReport: mocks.getSubmissionReport,
   // 抽屉内部会用到，但不点击发送时不会调用。
-  askSubmissionTutor: vi.fn(),
+  askSubmissionTutor: vi.fn<(submissionId: string, payload: unknown) => Promise<unknown>>(),
 }))
 vi.mock('vue-router', () => ({
   useRouter: () => ({ push }),

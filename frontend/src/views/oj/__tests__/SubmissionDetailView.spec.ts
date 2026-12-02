@@ -17,7 +17,7 @@ vi.mock('@/api/modules/oj', () => ({
   getAssessmentProblem: mocks.getAssessmentProblem,
   listAssessmentReviews: mocks.listAssessmentReviews,
   // 助教抽屉内部使用，本用例不触发发送。
-  askSubmissionTutor: vi.fn(),
+  askSubmissionTutor: vi.fn<(submissionId: string, payload: unknown) => Promise<unknown>>(),
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ isAdmin: false, isLeader: false }),

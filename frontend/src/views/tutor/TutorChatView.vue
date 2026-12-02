@@ -30,7 +30,6 @@ import {
 } from '@/api/modules/tutor'
 import { describeError, toApiError } from '@/api/errors'
 import { newIdempotencyKey } from '@/api/idempotency'
-import { difficultyMetaLabel } from '@/components/ojMeta'
 import TutorProfilePanel from '@/components/tutor/TutorProfilePanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime } from '@/utils/datetime'

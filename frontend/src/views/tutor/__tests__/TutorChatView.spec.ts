@@ -22,7 +22,7 @@ vi.mock('@/api/modules/tutor', () => ({
   getTutorConversationMessages: mocks.getTutorConversationMessages,
   renameTutorConversation: mocks.renameTutorConversation,
   deleteTutorConversation: mocks.deleteTutorConversation,
-  getTutorLearningProfile: vi.fn(),
+  getTutorLearningProfile: vi.fn<() => Promise<unknown>>(),
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ displayName: '演示同学' }),
