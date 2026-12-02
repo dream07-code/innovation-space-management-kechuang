@@ -35,6 +35,7 @@ class PracticeAttemptSchemaIT {
                             "problem_id",
                             "member_id",
                             "language",
+                            "code",
                             "verdict",
                             "passed_test_cases",
                             "total_test_cases",

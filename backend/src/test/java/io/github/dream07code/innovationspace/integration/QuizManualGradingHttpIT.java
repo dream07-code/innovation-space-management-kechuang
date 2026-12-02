@@ -91,11 +91,11 @@ class QuizManualGradingHttpIT {
         questionId = HttpTestSupport.json(created).path("data").path("id").asText();
 
         var body =
-                "{\"title\":\"填空考核\",\"description\":\"x\",\"directionId\":\"1\","
-                        + "\"startAt\":\"%s\",\"endAt\":\"%s\",\"allowedLanguages\":[\"java\"],"
-                        + "\"pointsEnabled\":true,"
-                        + "\"items\":[{\"type\":\"QUIZ\",\"refId\":\"%s\",\"score\":10}]}"
-                                .formatted(OffsetDateTime.now().minusHours(1), OffsetDateTime.now().plusHours(2), questionId);
+                """
+                {"title":"填空考核","description":"x","directionId":"1","startAt":"%s","endAt":"%s","allowedLanguages":["java"],"pointsEnabled":true,"items":[{"type":"QUIZ","refId":"%s","score":10}]}
+                """
+                        .formatted(OffsetDateTime.now().minusHours(1), OffsetDateTime.now().plusHours(2), questionId)
+                        .strip();
         var assessment =
                 send(adminToken, "POST", "/api/v1/assessments", body, UUID.randomUUID().toString());
         assertEquals(201, assessment.statusCode());
@@ -148,17 +148,17 @@ class QuizManualGradingHttpIT {
         assertEquals(0, preview.path("items").path(0).path("autoAwarded").asInt());
 
         // 分值越界、非本场题、未作答之外的非法位置
-        assertEquals(400, grade(adminToken, firstSheetId, 3, 11, 1).statusCode());
-        assertEquals(400, grade(adminToken, firstSheetId, 3, -1, 1).statusCode());
+        assertEquals(400, grade(adminToken, firstSheetId, 1, 11, 1).statusCode());
+        assertEquals(400, grade(adminToken, firstSheetId, 1, -1, 1).statusCode());
 
         // 版本冲突：第一次成功，第二次用旧版本
-        assertEquals(200, grade(adminToken, firstSheetId, 3, 8, 1).statusCode());
-        var stale = grade(adminToken, firstSheetId, 3, 5, 1);
+        assertEquals(200, grade(adminToken, firstSheetId, 1, 8, 1).statusCode());
+        var stale = grade(adminToken, firstSheetId, 1, 5, 1);
         assertEquals(409, stale.statusCode());
         assertEquals(
                 8,
                 jdbc.queryForObject(
-                        "SELECT awarded FROM assessment_answer_sheet_item WHERE sheet_id=? AND position=3",
+                        "SELECT awarded FROM assessment_answer_sheet_item WHERE sheet_id=? AND position=1",
                         Integer.class,
                         firstSheetId));
 
@@ -171,7 +171,7 @@ class QuizManualGradingHttpIT {
                         Integer.class,
                         firstSheetId);
         var body =
-                "{\"items\":[{\"sheetId\":\"%d\",\"position\":3,\"score\":7,\"comment\":\"ok\",\"version\":2}]}"
+                "{\"items\":[{\"sheetId\":\"%d\",\"position\":1,\"score\":7,\"comment\":\"ok\",\"version\":2}]}"
                         .formatted(firstSheetId);
         assertEquals(200, send(adminToken, "POST",
                 "/api/v1/assessments/" + assessmentId + "/quiz-review/scores", body, key).statusCode());
@@ -189,13 +189,13 @@ class QuizManualGradingHttpIT {
         var revoke =
                 send(adminToken, "POST",
                         "/api/v1/assessments/" + assessmentId + "/quiz-review/scores/" + firstSheetId
-                                + "/3/revoke",
+                                + "/1/revoke",
                         "{\"version\":3}", UUID.randomUUID().toString());
         assertEquals(200, revoke.statusCode());
         assertEquals(
                 0,
                 jdbc.queryForObject(
-                        "SELECT awarded FROM assessment_answer_sheet_item WHERE sheet_id=? AND position=3",
+                        "SELECT awarded FROM assessment_answer_sheet_item WHERE sheet_id=? AND position=1",
                         Integer.class,
                         firstSheetId));
         // 已撤销（manual_score 为空）再次撤销 -> 400，不能靠撤销把其他题型分数清零。
@@ -203,7 +203,7 @@ class QuizManualGradingHttpIT {
                 400,
                 send(adminToken, "POST",
                                 "/api/v1/assessments/" + assessmentId + "/quiz-review/scores/" + firstSheetId
-                                        + "/3/revoke",
+                                        + "/1/revoke",
                                 "{\"version\":4}", UUID.randomUUID().toString())
                         .statusCode());
     }
@@ -213,10 +213,10 @@ class QuizManualGradingHttpIT {
         // 未批完：拒绝发布
         assertEquals(409, publish().statusCode());
 
-        assertEquals(200, grade(adminToken, firstSheetId, 3, 8, 1).statusCode());
+        assertEquals(200, grade(adminToken, firstSheetId, 1, 8, 1).statusCode());
         // 仍未批第二份
         assertEquals(409, publish().statusCode());
-        assertEquals(200, grade(adminToken, secondSheetId, 3, 6, 1).statusCode());
+        assertEquals(200, grade(adminToken, secondSheetId, 1, 6, 1).statusCode());
 
         // 发布前学生看不到分数与明细
         var before =
@@ -244,7 +244,7 @@ class QuizManualGradingHttpIT {
                         .path("data");
         assertTrue(after.path("resultsPublished").asBoolean());
         assertEquals(8, after.path("totalScore").asInt());
-        assertEquals(409, grade(adminToken, firstSheetId, 3, 9, 4).statusCode());
+        assertEquals(409, grade(adminToken, firstSheetId, 1, 9, 4).statusCode());
     }
 
     // -- helpers ---------------------------------------------------------
@@ -259,8 +259,9 @@ class QuizManualGradingHttpIT {
                 directionId,
                 "学生" + id);
         jdbc.update(
-                "INSERT INTO app_user(member_id,account,password_hash,role,must_change_password,status,"
-                        + " display_name,created_at,updated_at) VALUES(?,?,?,'" + role + "',false,'ENABLED',?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))",
+                "INSERT INTO app_user(id,member_id,account,password_hash,role,must_change_password,status,"
+                        + " display_name,created_at,updated_at) VALUES(?,?,?,?,'" + role + "',false,'ENABLED',?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))",
+                id,
                 id,
                 "S" + id,
                 "hash",
@@ -335,7 +336,7 @@ class QuizManualGradingHttpIT {
         if (token != null) builder.header("Authorization", "Bearer " + token);
         if (key != null) builder.header("Idempotency-Key", key);
         if ("GET".equals(method)) builder.GET();
-        else builder.POST(HttpRequest.BodyPublishers.ofString(body == null ? "" : body));
+        else builder.method(method, HttpRequest.BodyPublishers.ofString(body == null ? "" : body));
         try (var client = HttpClient.newHttpClient()) {
             return client.send(builder.build(), HttpResponse.BodyHandlers.ofString());
         }

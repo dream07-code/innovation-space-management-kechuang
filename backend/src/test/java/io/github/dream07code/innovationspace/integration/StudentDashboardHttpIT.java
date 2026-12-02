@@ -141,7 +141,7 @@ class StudentDashboardHttpIT {
                         java.util.List.<String[]>of(new String[] {"1", "1"}), java.util.List.of());
         jdbc.update(
                 "INSERT INTO assessment(title,description,direction_id,status,points_enabled,start_at,end_at,allowed_languages,version,created_by,created_at,updated_at)"
-                        + " VALUES('一场两题考核','x',1,'CLOSED',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),'[\"java\"]',1,30,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))");
+                        + " VALUES('一场两题考核','x',1,'CLOSED',0,UTC_TIMESTAMP(6) - INTERVAL 2 HOUR,UTC_TIMESTAMP(6),'[\"java\"]',1,30,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))");
         long assessmentId = jdbc.queryForObject("SELECT LAST_INSERT_ID()", Long.class);
         jdbc.update(
                 "INSERT INTO assessment_submission(assessment_id,problem_id,member_id,language,status,submitted_at,updated_at)"

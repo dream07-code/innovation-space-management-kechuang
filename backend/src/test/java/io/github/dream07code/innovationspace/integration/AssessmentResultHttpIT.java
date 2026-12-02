@@ -111,7 +111,13 @@ class AssessmentResultHttpIT {
         var leaderResults = send(leaderToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
         assertEquals(200, leaderResults.statusCode());
         assertEquals(2, HttpTestSupport.json(leaderResults).at("/data/total").asInt());
-        assertEquals(100, HttpTestSupport.json(leaderResults).at("/data/items/0/finalScore").asInt());
+        // 明细按提交时间倒序，items[0] 不一定全过的那条；按成员精确取。
+        tools.jackson.databind.JsonNode acceptedItem = null;
+        for (var item : HttpTestSupport.json(leaderResults).at("/data/items")) {
+            if ("10".equals(item.at("/memberId").asText())) acceptedItem = item;
+        }
+        assertNotNull(acceptedItem);
+        assertEquals(100, acceptedItem.at("/finalScore").asInt());
         var adminResults = send(adminToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
         assertEquals(200, adminResults.statusCode());
         assertEquals(2, HttpTestSupport.json(adminResults).at("/data/total").asInt());

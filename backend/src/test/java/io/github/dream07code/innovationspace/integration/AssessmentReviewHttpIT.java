@@ -124,8 +124,9 @@ class AssessmentReviewHttpIT {
         ContractAssertions.response("GET", "/api/v1/assessment-submissions/" + submissionId + "/reviews", reviews);
         assertEquals(1, HttpTestSupport.json(reviews).at("/data/total").asInt());
 
-        // 人工评分覆盖自动分：自动分仍按测试点计算，但最终分取人工分
-        var results = send(studentToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
+        // 人工评分覆盖自动分：自动分仍按测试点计算，但最终分取人工分。
+        // 成绩未发布前学生看不到分数（见 AssessmentResultHttpIT 的口径），这里用负责人令牌读明细。
+        var results = send(leaderToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
         assertEquals(92, HttpTestSupport.json(results).at("/data/items/0/humanScore").asInt());
         assertEquals(92, HttpTestSupport.json(results).at("/data/items/0/finalScore").asInt());
         assertEquals("HUMAN", HttpTestSupport.json(results).at("/data/items/0/scoreSource").asText());

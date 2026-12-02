@@ -2978,9 +2978,21 @@ paths:
         in: query
         description: 只看本人 AI 生成的题；需要账号绑定成员档案。
         schema: {type: boolean, default: false}
+      - name: keyword
+        in: query
+        description: 搜索词，匹配标题、摘要、标签与题面；作用于全库，不是当前页。
+        schema: {type: string, maxLength: 60}
+      - name: status
+        in: query
+        description: 状态筛选，仅管理员与负责人有效；学生侧固定只看已发布。
+        schema: {type: string, enum: [DRAFT, PUBLISHED, RETIRED]}
+      - name: difficulty
+        in: query
+        description: 难度筛选。
+        schema: {type: string, enum: [EASY, MEDIUM, HARD]}
       - name: ids
         in: query
-        description: 按题目 id 精准取（逗号分隔十进制、去重、最多 100 个）；考核详情按挂题回填标题用。
+        description: 按题目 id 精准取（逗号分隔十进制、去重、最多 100 个）；考核详情按挂题回填标题用。与 keyword/difficulty 可叠加，仍受分页与可见性约束。
         schema: {type: string, maxLength: 1000}
       responses:
         '200':
@@ -3220,6 +3232,83 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateOjPracticeRunRequest'
+
+  /api/v1/mistake-book:
+    get:
+      tags:
+      - 错题本
+      summary: 我的错题本（仅学生）
+      description: 汇总本人的正式提交与题库练习，每道题只保留最近一次尝试；最近一次已通过则不算错题。按上次尝试时间倒序。
+      x-implementation-status: implemented
+      x-roles:
+      - STUDENT
+      responses:
+        '200':
+          description: 成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MistakeBookResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/v1/mistake-book/{problemId}/cause:
+    parameters:
+    - $ref: '#/components/parameters/ProblemId'
+    get:
+      tags:
+      - 错题本
+      summary: 读取该题最近一次做错的 AI 错因（仅学生）
+      description: 用最近一次做错的代码与判题结论生成一句话错因，按尝试缓存；模型不可用时返回 available=false 与原因，不返回占位结论。
+      x-implementation-status: implemented
+      x-roles:
+      - STUDENT
+      responses:
+        '200':
+          description: 成功；available=false 时 error 说明原因。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MistakeCauseResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/v1/mistake-book/{problemId}/last-code:
+    parameters:
+    - $ref: '#/components/parameters/ProblemId'
+    get:
+      tags:
+      - 错题本
+      summary: 读取该题最近一次做错的代码（仅学生）
+      description: 供错题本「重做」回填编辑器；历史练习记录没有保存代码时 available=false。
+      x-implementation-status: implemented
+      x-roles:
+      - STUDENT
+      responses:
+        '200':
+          description: 成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MistakeLastCodeResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
 
   /api/v1/assessment-problems/{problemId}:
     parameters:
@@ -3464,6 +3553,37 @@ paths:
             schema:
               $ref: '#/components/schemas/AiProblemGenerateRequest'
 
+  /api/v1/ai-generate-problem/cancel:
+    post:
+      tags:
+      - AI出题
+      summary: 取消正在进行的 AI 出题
+      description: 只打取消标记，不中断已经在跑的模型调用；生成线程在重试前、写库前、写库后检查标记，命中则不落库（已落库立刻回滚）。
+      x-implementation-status: implemented
+      x-roles:
+      - STUDENT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AiProblemCancelRequest'
+      responses:
+        '200':
+          description: 成功；返回 cancelled=true。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AiProblemCancelResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/v1/assessments/{assessmentId}/submissions:
     parameters:
     - $ref: '#/components/parameters/AssessmentId'
@@ -3511,11 +3631,35 @@ paths:
       tags:
       - OJ提交
       summary: 查询提交记录
+      description: 按提交时间倒序（同一时间按 id 倒序）分页返回；学生只返回本人提交。
       x-implementation-status: implemented
       x-roles:
       - COLLEGE_ADMIN
       - DIRECTION_LEADER
       - STUDENT
+      parameters:
+      - name: page
+        in: query
+        schema: {type: integer, minimum: 1, default: 1}
+      - name: size
+        in: query
+        schema: {type: integer, minimum: 1, maximum: 200, default: 20}
+      - name: assessmentId
+        in: query
+        schema: {type: string}
+      - name: problemId
+        in: query
+        schema: {type: string}
+      - name: memberId
+        in: query
+        description: 仅管理员与负责人可用；学生始终只有本人数据。
+        schema: {type: string}
+      - name: status
+        in: query
+        schema: {type: string, enum: [RECEIVED, JUDGING, JUDGED, FAILED, NEEDS_REVIEW]}
+      - name: language
+        in: query
+        schema: {type: string, enum: [java, python, cpp, javascript, go, rust]}
       responses:
         '200':
           description: 成功。
@@ -6715,7 +6859,7 @@ components:
           additionalProperties: false
     TutorProfileOverview:
       type: object
-      required: [attemptedProblems, passedProblems, passRate, submissionCount]
+      required: [attemptedProblems, passedProblems, passRate, submissionCount, practiceCount]
       properties:
         attemptedProblems:
           type: integer
@@ -6730,7 +6874,14 @@ components:
           minimum: 0
           maximum: 100
           description: 通过题数 ÷ 尝试题数，四舍五入到整数百分比。
-        submissionCount: {type: integer, minimum: 0}
+        submissionCount:
+          type: integer
+          minimum: 0
+          description: 正式提交次数，只算考核里的提交；题库练习不计入这里，另见 practiceCount。
+        practiceCount:
+          type: integer
+          minimum: 0
+          description: 题库练习的判题次数；练习不写正式提交表，单独计数、单独展示。
         averageScore:
           type: integer
           nullable: true
@@ -7298,6 +7449,10 @@ components:
       type: object
       required: [topic, difficulty]
       properties:
+        requestId:
+          type: string
+          maxLength: 64
+          description: 可选的本次请求 id；取消接口按它打标记，服务端写库前后都会检查。
         topic:
           type: string
           minLength: 1
@@ -10106,3 +10261,73 @@ components:
             publishedAt: {type: string, format: date-time}
             publisher: {type: string}
             settled: {type: boolean}
+    MistakeBookResponse:
+      type: object
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string}
+        data:
+          type: object
+          properties:
+            total: {type: integer}
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  problemId: {type: string}
+                  title: {type: string}
+                  difficulty: {type: string, enum: [EASY, MEDIUM, HARD]}
+                  tags: {type: array, items: {type: string}}
+                  source:
+                    type: string
+                    enum: [SUBMISSION, PRACTICE]
+                    description: 错题来自正式考核提交还是题库练习；练习没有考核与成绩。
+                  submissionId: {type: string, nullable: true}
+                  assessmentId: {type: string, nullable: true}
+                  attemptId: {type: string, nullable: true}
+                  language: {type: string}
+                  verdict: {type: string}
+                  passedTestCases: {type: integer}
+                  totalTestCases: {type: integer}
+                  safeError: {type: string, nullable: true}
+                  lastSubmittedAt: {type: string, format: date-time}
+    MistakeCauseResponse:
+      type: object
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string}
+        data:
+          type: object
+          properties:
+            available: {type: boolean}
+            cause: {type: string, nullable: true, description: 一句话错因，来自 AI 批改}
+            model: {type: string, nullable: true}
+            cached: {type: boolean}
+            error: {type: string, nullable: true, description: available=false 时的原因}
+    MistakeLastCodeResponse:
+      type: object
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string}
+        data:
+          type: object
+          properties:
+            available: {type: boolean}
+            source: {type: string, enum: [SUBMISSION, PRACTICE]}
+            language: {type: string}
+            code: {type: string}
+    AiProblemCancelRequest:
+      type: object
+      required: [requestId]
+      properties:
+        requestId: {type: string, maxLength: 64}
+    AiProblemCancelResponse:
+      type: object
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string}
+        data:
+          type: object
+          properties:
+            cancelled: {type: boolean}

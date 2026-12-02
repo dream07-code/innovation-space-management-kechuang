@@ -92,8 +92,10 @@ class AssessmentScoringHttpIT {
 
     @Test
     void automaticScoreComesFromPassedTestCasesAndNeedsNoAi() throws Exception {
+        // 分数口径：成绩未发布前学生只拿到判定与测试点，分数一律不下发（见 AssessmentResultHttpIT）；
+        // 本类验的是计分公式，因此用负责人令牌读同一份明细。
         var results =
-                send(studentToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
+                send(leaderToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
         assertEquals(200, results.statusCode());
         ContractAssertions.response("GET", "/api/v1/assessments/" + assessmentId + "/results", results);
 
@@ -121,7 +123,7 @@ class AssessmentScoringHttpIT {
                 submissionId);
 
         var results =
-                send(studentToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
+                send(leaderToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
         var row = HttpTestSupport.json(results).at("/data/items/0");
         assertEquals(50, row.at("/autoScore").asInt());
         assertEquals(50, row.at("/finalScore").asInt());
@@ -144,7 +146,7 @@ class AssessmentScoringHttpIT {
         assertEquals(201, review.statusCode());
 
         var results =
-                send(studentToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
+                send(leaderToken, "GET", "/api/v1/assessments/" + assessmentId + "/results?page=1&size=20", null, null);
         var row = HttpTestSupport.json(results).at("/data/items/0");
         assertEquals(100, row.at("/autoScore").asInt());
         assertEquals(92, row.at("/humanScore").asInt());
