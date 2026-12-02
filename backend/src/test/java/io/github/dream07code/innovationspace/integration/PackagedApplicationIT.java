@@ -3,6 +3,7 @@ package io.github.dream07code.innovationspace.integration;
 import io.github.dream07code.testsupport.DocumentationTestSupport;
 import io.github.dream07code.testsupport.HttpTestSupport;
 import io.github.dream07code.testsupport.MysqlTestSupport;
+import io.github.dream07code.testsupport.PackagedJar;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -28,7 +29,7 @@ class PackagedApplicationIT {
         Files.createDirectories(Path.of("target/verification"));
         var log = Path.of("target/verification/jar-" + profile.replace(',', '-') + ".log");
         var builder = new ProcessBuilder(Path.of(System.getProperty("java.home"), "bin", "java").toString(),
-                "-jar", "target/innovation-space-backend-0.1.0-SNAPSHOT.jar",
+                "-jar", PackagedJar.path().toString(),
                 "--server.address=127.0.0.1", "--server.port=0", "--spring.profiles.active=" + profile);
         var environment = builder.environment();
         environment.clear();

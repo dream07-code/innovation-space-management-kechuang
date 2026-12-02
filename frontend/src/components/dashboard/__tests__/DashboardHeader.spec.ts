@@ -17,7 +17,9 @@ describe('DashboardHeader', () => {
     })
 
     const rangeControl = wrapper.findComponent({ name: 'ElRadioGroup' })
-    await rangeControl.vm.$emit('update:model-value', '30d')
+    // Element Plus 真实 emit 的事件名是驼峰 update:modelValue；用连字符会触发
+    // "neither declared in the emits option" 的假告警，也会与线上行为不一致。
+    await rangeControl.vm.$emit('update:modelValue', '30d')
     expect(wrapper.emitted('update:range')?.[0]).toEqual(['30d'])
 
     await wrapper.find('button[aria-label="刷新数据"]').trigger('click')

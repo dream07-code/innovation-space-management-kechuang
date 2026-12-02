@@ -1,6 +1,7 @@
 package io.github.dream07code.innovationspace.integration;
 
 import io.github.dream07code.testsupport.MysqlTestSupport;
+import io.github.dream07code.testsupport.PackagedJar;
 import java.nio.file.*;
 import java.sql.DriverManager;
 import java.util.concurrent.TimeUnit;
@@ -13,7 +14,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class AdminBootstrapIT {
   @Container static final MySQLContainer MYSQL=MysqlTestSupport.newMysqlContainer();
   ProcessBuilder command(Path log){
-    var b=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-jar","target/innovation-space-backend-0.1.0-SNAPSHOT.jar","--app.bootstrap.mode=admin");
+    var b=new ProcessBuilder(Path.of(System.getProperty("java.home"),"bin","java").toString(),"-jar",PackagedJar.path().toString(),"--app.bootstrap.mode=admin");
     var e=b.environment();e.clear();e.put("DB_HOST",MYSQL.getHost());e.put("DB_PORT",MYSQL.getMappedPort(3306).toString());e.put("DB_NAME",MYSQL.getDatabaseName());e.put("DB_USERNAME",MYSQL.getUsername());e.put("DB_PASSWORD",MYSQL.getPassword());
     return b.redirectErrorStream(true).redirectOutput(log.toFile());
   }

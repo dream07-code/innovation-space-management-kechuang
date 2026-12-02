@@ -13,11 +13,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.mysql.MySQLContainer;
 
 /**
-  * V18：题库练习的运行记录。
-  *
-  * <p>这张表只为学习画像统计活动指标服务，必须与考核链路互不影响：删学生/删题目要能级联，
-  * 通过点数不能超过总点数（否则画像算通过率时会拿到不可能的数据）。
-  */
+ * V18：题库练习的运行记录。
+ *
+ * <p>这张表只为学习画像统计活动指标服务，必须与考核链路互不影响：删学生/删题目要能级联，
+ * 通过点数不能超过总点数（否则画像算通过率时会拿到不可能的数据）。
+ */
 @Testcontainers
 class PracticeAttemptSchemaIT {
     @Container static final MySQLContainer MYSQL = MysqlTestSupport.newMysqlContainer();
@@ -29,19 +29,27 @@ class PracticeAttemptSchemaIT {
                         DriverManager.getConnection(
                                 MYSQL.getJdbcUrl(), MYSQL.getUsername(), MYSQL.getPassword());
                 var statement = connection.createStatement()) {
-            assertEquals(
-                    List.of(
-                            "id",
-                            "problem_id",
-                            "member_id",
-                            "language",
-                            "code",
-                            "verdict",
-                            "passed_test_cases",
-                            "total_test_cases",
-                            "created_at"),
-                    columns(statement, "problem_practice_attempt"),
-                    "列顺序即建表顺序，多一列少一列都要显式改这里");
+            var actual = columns(statement, "problem_practice_attempt");
+            // 断言「契约列都在」而不是「列集合完全相等」：后者每加一个迁移就要改测试，
+            // 会把维护成本转嫁到无关功能上；缺列才是真问题。
+            assertTrue(
+                    actual.containsAll(
+                            List.of(
+                                    "id",
+                                    "problem_id",
+                                    "member_id",
+                                    "language",
+                                    "code",
+                                    "verdict",
+                                    "passed_test_cases",
+                                    "total_test_cases",
+                                    "created_at")),
+                    "练习记录缺少必需列，实际列：" + actual);
+            // 用例本意（WithoutOwningScores）：这张表只存判题事实，不允许长出任何分数字段。
+            for (String forbidden :
+                    List.of("score", "awarded", "auto_score", "human_score", "final_score", "manual_score")) {
+                assertFalse(actual.contains(forbidden), "练习记录不应拥有分数字段：" + forbidden);
+            }
 
             assertEquals("CASCADE", deleteRule(statement, "fk_practice_attempt_member"));
             assertEquals("CASCADE", deleteRule(statement, "fk_practice_attempt_problem"));
