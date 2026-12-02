@@ -52,8 +52,8 @@
 
 ## 6. 收尾待办
 
-1. **ApiPerfBaselineIT 复跑**（需 Docker/Testcontainers，本机 Docker 引擎未启动）：预期 members 104→6、assessments 64→5、assessment-submissions 44→5、quiz-questions 24→4、problem 列表 24→4、daily-reports 84→(C 切片口径)。
-2. Docker 恢复后补跑全部 IT（PointLedgerResetIT、ScoringProviderIT、PointsRankingHttpIT、AdminPointAdjustmentHttpIT、ScoringWorkerIT、QuizAnswerSheetHttpIT、Dashboard 系列）。
+1. ~~**ApiPerfBaselineIT 复跑**~~（已完成，见 §7.5 终值表）。
+2. ~~Docker 恢复后补跑全部 IT~~（已完成：53 个 IT 类 / **162 用例全绿**，分型与修复见 §7.6）。
 3. ~~全库 4 空格风格统一~~（已完成，`daca7d0`：206 个 2 空格文件转 4 空格，脚本 `.refactor/reindent.py`）。
 4. 可选：对 G/H/E/I 四个切片也做一轮新旧双实例 JSON 语义对照（D2/A/D 已做过）。
 
@@ -64,4 +64,34 @@
 3. **`ReportServiceImpl.create` NPE（回归）**：`reports.selectCount(...).eq(type == DAILY, Report::getReportDate, LocalDate.parse(reportDate)).eq(type == WEEKLY, ..., LocalDate.parse(weekStart))` —— MyBatis-Plus `eq(condition, ...)` 的 boolean **只控制是否拼接 SQL，参数本身是无条件求值**，日报时 `weekStart` 为 null、周报时 `reportDate` 为 null，直接 NPE → POST 建草稿必 500。改为复用已算好的 `day` / `week.start()` 局部变量（记录行 setter 同样去掉了多余的 `LocalDate.parse`）。
    - 契约核对：`weekly-reports` 不带 `weekStart` 必须 400（`ReportHttpIT:94` 即此断言），故 `week.start().toString().equals(request.get("weekStart"))` 的三元判断保持原样，不是 bug。
    - 未改动幂等/事务结构（`IdempotencyService.execute` 序列化口径不变）。
-4. 复核：全量单测 **253 run / 0 fail / 0 error / 4 skipped**（原 2 个缺 `which` 的 error 现按 assumption 跳过，属环境差异）。IT 因本机 Docker 引擎无法启动（运行时目录残留 socket 权限被拒）尚未复跑，见 §6 第 1、2 项。
+4. **`submit` 不存在的报告返回 404**（create 修好后 `ReportHttpIT` 才暴露）：`reportPath(id)` 里 `reports.selectById(id).getReportType()` 链式调用对不存在的 id NPE → 500，改为先判空抛 `notFound()`。
+5. **性能基线终值**（ApiPerfBaselineIT，重构前 → 现在）：
+
+   | 端点 | SQL | 耗时 |
+   |---|---|---|
+   | assessments | 64→**5** | 21ms |
+   | assessment-problems | 24→**4** | 13ms |
+   | assessment-submissions | 44→**5** | 15ms |
+   | quiz-questions | 24→**4** | 12ms |
+   | daily-reports | 84→**6** | 16ms |
+   | members | 104→**6** | 21ms |
+
+   六个端点一次性全部达标，C 切片的报告列表批量装配确认生效（84→6）。
+
+6. **全量 IT 首跑 28 个失败的分型与处置**（162 用例 / 53 类）。分三类，全部「代码对不上契约」而非环境：
+
+   **A. 生产回归（改代码）**
+   - `DashboardStudentServiceImpl.overview` NPE → 学生看板 500：`selectLastReportTimes` 是聚合查询，从未提交过报告时整行全 NULL，而 **MyBatis 对「所有映射列都为 null」的记录返回 null**（`returnInstanceForEmptyRow` 默认 false），旧实现用 `queryForMap` 拿到的是一行 null 值而非 null 对象。改为按「没有上次提交」处理。
+   - `ProblemCreateRequest` 给 `examples`/`tags` 加了 `@NotEmpty`，旧契约只要求「是数组、≤20 条」，空数组合法（导入题常见 `examples: []`）→ 建题 400，连带 assessment 系列 9 个用例。放宽回 `@NotNull`。
+   - `MemberPointsRequest.points` 用 `Integer` 接收，Jackson 默认 `ACCEPT_FLOAT_AS_INT` 把 `1.5` 静默截断成 `1`，`@Min(1)` 放行 → 加分接口接受小数。改 `BigDecimal` + `@Digits(fraction = 0)` + `intValueExact()`。
+   - `AssessmentMapper.selectAssessmentPage` 的学生分支漏了 DRAFT 守卫：`status='PUBLISHED' OR EXISTS(提交)` 会让**参加过考核的学生看到 DRAFT 考核**（提前泄露未发布内容）。补 `AND a.status <> 'DRAFT'`（该断言与 SQL 是同一次提交 `9180055` 加的，属当时就存在的缺陷）。
+
+   **B. 测试自身缺陷（改测试）**——都是「IT 从未跑过」才一直没暴露：
+   - `QuizManualGradingHttpIT` 四处：① `.formatted()` 只作用于最后一个字符串片段（`+` 优先级），前面 `%s` 原样留在 body 里、`refId` 被塞进时间戳；② `send()` 只对 GET 特判，其余一律当 POST 发，PUT 全变 405；③ 整场只挂 1 道题却按 `position=3` 批阅与撤销；④ `seedMember` 插 `app_user` 不带显式 id 靠自增，而后续 `leader_direction_scope(user_id=11)` 假定两者相等 → FK 失败。
+   - `StudentDashboardHttpIT`：fixture 里 `start_at = end_at = UTC_TIMESTAMP(6)` 触发 `ck_assessment_window`。
+   - `AssessmentResultHttpIT`：明细按提交时间倒序，`items[0]` 不定是「全过那条」，改为按 memberId 精确定位。
+   - `AssessmentScoringHttpIT` / `AssessmentReviewHttpIT`：用学生令牌读未发布成绩却断言分数（`9180055` 起的口径是未发布不下发分数，`AssessmentResultHttpIT:103` 已明确断言 null），改用负责人令牌。
+
+   **C. 过期快照（改常量）**：`FlywayMigrationIT` 迁移数 18→20、`ReportPointsMigrationIT` 最新版本 15→20、`PracticeAttemptSchemaIT` 列集合补 V20 的 `code`；`backend/src/main/resources/api-contract.yaml` 落后于 `docs/api/openapi.yaml`（缺错题本接口与 `practiceCount`），已按 docs 同步为逐字节一致。
+
+7. 终态：全量单测 **253 run / 0 fail / 0 error / 4 skipped**（judge 的 `FunctionHarnessTest`、`LocalOjAdapterTest` 各 skip 2，缺 `which`/gcc 的环境差异）；集成测试 **162 run / 0 fail / 0 error / 0 skipped**；`mvn -o verify` BUILD SUCCESS。
