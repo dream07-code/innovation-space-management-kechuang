@@ -52,7 +52,16 @@
 
 ## 6. 收尾待办
 
-1. **ApiPerfBaselineIT 复跑**（需 Docker/Testcontainers，本机 Docker 引擎未启动）：预期 members 104→6、assessments 64→3、assessment-submissions 44→3、quiz-questions 24→2、problem 列表 24→3、daily-reports 84→(C 切片口径)。
+1. **ApiPerfBaselineIT 复跑**（需 Docker/Testcontainers，本机 Docker 引擎未启动）：预期 members 104→6、assessments 64→5、assessment-submissions 44→5、quiz-questions 24→4、problem 列表 24→4、daily-reports 84→(C 切片口径)。
 2. Docker 恢复后补跑全部 IT（PointLedgerResetIT、ScoringProviderIT、PointsRankingHttpIT、AdminPointAdjustmentHttpIT、ScoringWorkerIT、QuizAnswerSheetHttpIT、Dashboard 系列）。
-3. 全库 4 空格风格统一（需离线格式化器；本机 Maven 离线无法新增 google-java-format 等依赖）。
+3. ~~全库 4 空格风格统一~~（已完成，`daca7d0`：206 个 2 空格文件转 4 空格，脚本 `.refactor/reindent.py`）。
 4. 可选：对 G/H/E/I 四个切片也做一轮新旧双实例 JSON 语义对照（D2/A/D 已做过）。
+
+## 7. 收尾记录（2026-12-02）
+
+1. **mapper XML null 守卫 4 处**：`AssessmentProblemMapper` 的 `<if test="terms.size() > 0">` 无 null 守卫，OGNL 对 null 调 `.size()` 抛 NPE，导致管理员**不带关键词**列题库必 500。同时排查出同型写法（`ReportMapper` / `LeaderDashboardMapper` / `MemberMapper` 的 `scopes.size() > 0`）一并加 `!= null and`。调用侧已核对：scopes 仅 leader 分支求值且来源非 null，属纯防御。
+2. **报告列表 N+1（C 切片）**：`ReportServiceImpl.list()` 原逐行 `response(id)`（每行 3 查：成员回查 + 积分 SUM + 版本 content 回查），一页 84 条 SQL。改为分页联查行直取 memberName/memberStudentNo，新增 `ReportMapper.selectDeltaSums`（IN 批量积分）与 `selectContents`（`(report_id, version)` 元组 IN 批量取 content_json），装配进 `listResponse()`，与详情 `buildResponse` 同键序同口径。
+3. **`ReportServiceImpl.create` NPE（回归）**：`reports.selectCount(...).eq(type == DAILY, Report::getReportDate, LocalDate.parse(reportDate)).eq(type == WEEKLY, ..., LocalDate.parse(weekStart))` —— MyBatis-Plus `eq(condition, ...)` 的 boolean **只控制是否拼接 SQL，参数本身是无条件求值**，日报时 `weekStart` 为 null、周报时 `reportDate` 为 null，直接 NPE → POST 建草稿必 500。改为复用已算好的 `day` / `week.start()` 局部变量（记录行 setter 同样去掉了多余的 `LocalDate.parse`）。
+   - 契约核对：`weekly-reports` 不带 `weekStart` 必须 400（`ReportHttpIT:94` 即此断言），故 `week.start().toString().equals(request.get("weekStart"))` 的三元判断保持原样，不是 bug。
+   - 未改动幂等/事务结构（`IdempotencyService.execute` 序列化口径不变）。
+4. 复核：全量单测 **253 run / 0 fail / 0 error / 4 skipped**（原 2 个缺 `which` 的 error 现按 assumption 跳过，属环境差异）。IT 因本机 Docker 引擎无法启动（运行时目录残留 socket 权限被拒）尚未复跑，见 §6 第 1、2 项。

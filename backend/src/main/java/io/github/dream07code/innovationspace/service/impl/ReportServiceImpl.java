@@ -128,8 +128,6 @@ public class ReportServiceImpl implements ReportService {
         }
         LocalDate day = periods.dailyPeriod();
         ReportPeriodPolicy.WeekPeriod week = periods.weeklyPeriod();
-        String reportDate = type == ReportType.DAILY ? day.toString() : null;
-        String weekStart = type == ReportType.WEEKLY ? week.start().toString() : null;
         if (type == ReportType.DAILY
                 && request.get("reportDate") != null && !day.toString().equals(request.get("reportDate"))) {
             throw bad();
@@ -146,11 +144,13 @@ public class ReportServiceImpl implements ReportService {
                     }
                     Long direction = member.getDirectionId();
                     // 同一周期只能有一篇：唯一索引兜底，这里先查一次给用户明确错误。
+                    // 注意：条件值必须先用三元算好——eq() 的 boolean 只控制是否拼接 SQL，
+                    // 参数本身是无条件求值的，直接写 LocalDate.parse(reportDate) 会在另一分支上收到 null。
                     Long duplicate = reports.selectCount(com.baomidou.mybatisplus.core.toolkit.Wrappers.<Report>lambdaQuery()
                             .eq(Report::getMemberId, principal.memberId())
                             .eq(Report::getReportType, type.name())
-                            .eq(type == ReportType.DAILY, Report::getReportDate, LocalDate.parse(reportDate))
-                            .eq(type == ReportType.WEEKLY, Report::getWeekStart, LocalDate.parse(weekStart)));
+                            .eq(type == ReportType.DAILY, Report::getReportDate, day)
+                            .eq(type == ReportType.WEEKLY, Report::getWeekStart, week.start()));
                     if (duplicate != null && duplicate > 0) {
                         throw new ApiException(409, ErrorCode.REPORT_ALREADY_EXISTS);
                     }
@@ -159,10 +159,9 @@ public class ReportServiceImpl implements ReportService {
                     row.setMemberId(principal.memberId());
                     row.setDirectionId(direction);
                     row.setReportType(type.name());
-                    row.setReportDate(type == ReportType.DAILY ? LocalDate.parse(reportDate) : null);
-                    row.setWeekStart(type == ReportType.WEEKLY ? LocalDate.parse(weekStart) : null);
-                    row.setWeekEnd(type == ReportType.WEEKLY
-                            ? LocalDate.parse(week.end().toString()) : null);
+                    row.setReportDate(type == ReportType.DAILY ? day : null);
+                    row.setWeekStart(type == ReportType.WEEKLY ? week.start() : null);
+                    row.setWeekEnd(type == ReportType.WEEKLY ? week.end() : null);
                     row.setStatus("DRAFT");
                     row.setCurrentVersion(1L);
                     row.setScoreStatus("NOT_REQUESTED");
