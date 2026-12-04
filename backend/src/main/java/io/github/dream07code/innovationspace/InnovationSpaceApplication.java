@@ -40,7 +40,12 @@ public class InnovationSpaceApplication {
                                         .addFirst(
                                                 new org.springframework.core.env.MapPropertySource(
                                                         "controlled-maintenance",
-                                                        java.util.Map.of("spring.main.web-application-type", "none")));
+                                                        // 维护模式只是把该跑的一次性任务跑完就退出：
+                                                        // 不对外提供 HTTP，也不启动后台调度（否则 worker
+                                                        // 会在迁移完成前对着空库轮询）。
+                                                        java.util.Map.of(
+                                                                "spring.main.web-application-type", "none",
+                                                                "app.scheduling.enabled", "false")));
                             }
                         });
         var context = app.run(args);

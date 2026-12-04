@@ -79,6 +79,8 @@ class FlywayMigrationIT {
             assertEquals(0, process.exitValue());
             var output = Files.readString(log);
             assertFalse(output.contains("Tomcat started"), "维护模式不应启动 Web 容器");
+            // 迁移未完成时表还不存在，后台 worker 若启动就会刷 "table doesn't exist"。
+            assertFalse(output.contains("Background scheduling enabled"), "维护模式不应启动后台调度");
             assertFalse(output.contains(MYSQL.getPassword()), "日志不能泄露数据库密码");
         } finally {
             if (process.isAlive()) process.destroyForcibly();

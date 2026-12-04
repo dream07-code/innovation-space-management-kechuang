@@ -119,7 +119,7 @@ java -cp "target/test-classes:target/classes:$(cat target/test-classpath.txt)" \
 java -jar target/innovation-space-backend-1.0.0.jar --app.migration.mode=migrate
 ```
 
-也可以直接使用可执行 JAR 加 `--app.migration.mode=migrate`；该模式只执行 Flyway、不启动 HTTP。迁移成功后再按普通方式启动服务。没有迁移的数据库健康为 `DOWN/503`，业务请求为 `503 SERVICE_UNAVAILABLE`，不会自动建表。
+也可以直接使用可执行 JAR 加 `--app.migration.mode=migrate`；该模式只执行 Flyway、不启动 HTTP。迁移成功后再按普通方式启动服务。没有迁移的数据库健康为 `DOWN/503`，业务请求为 `503 SERVICE_UNAVAILABLE`，不会自动建表。维护模式（迁移、管理员初始化、图片迁移）**同时关闭后台调度**：评分 worker、会员清理、答卷清扫都不会启动——否则它们会在迁移完成前对着还不存在的表反复报错。
 
 管理员初始化是非 HTTP 维护模式，要求数据库已迁移。只在受控环境临时导出 `ADMIN_ACCOUNT`、`ADMIN_PASSWORD`、`ADMIN_DISPLAY_NAME`，然后运行 `--app.bootstrap.mode=admin`；缺少变量会失败，已有管理员不会被覆盖，输出不会回显密码或哈希。不要把这些变量写入 `.env`、脚本或 Git。
 
