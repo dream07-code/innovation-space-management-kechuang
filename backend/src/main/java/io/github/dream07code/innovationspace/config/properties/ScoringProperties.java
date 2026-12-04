@@ -10,6 +10,10 @@ public class ScoringProperties {
     private String baseUrl;
     private String apiKey;
     private String model;
+    // 鉴权头可配：多数厂商用 Authorization: Bearer，小米 MiMo 这类只认 api-key。
+    // authScheme 留空则直接把 key 作为头值，不加前缀。
+    private String authHeader = "Authorization";
+    private String authScheme = "Bearer";
     private int connectTimeoutMs = 3000;
     private int requestTimeoutMs = 30000;
     private int maxRetries = 2;
@@ -25,6 +29,21 @@ public class ScoringProperties {
     public void setApiKey(String value) { apiKey = value; }
     public String getModel() { return model; }
     public void setModel(String value) { model = value; }
+    public String getAuthHeader() { return authHeader; }
+    public void setAuthHeader(String value) { authHeader = value; }
+    public String getAuthScheme() { return authScheme; }
+    public void setAuthScheme(String value) { authScheme = value; }
+
+    /** 实际发出的鉴权头名，未配置时回落 Authorization。 */
+    public String authHeaderName() {
+        return authHeader == null || authHeader.isBlank() ? "Authorization" : authHeader.trim();
+    }
+
+    /** 实际发出的鉴权头值：scheme 为空时就是裸 key，否则 "scheme key"。 */
+    public String authHeaderValue() {
+        String scheme = authScheme == null ? "" : authScheme.trim();
+        return scheme.isEmpty() ? apiKey : scheme + " " + apiKey;
+    }
     public int getConnectTimeoutMs() { return connectTimeoutMs; }
     public void setConnectTimeoutMs(int value) { connectTimeoutMs = value; }
     public int getRequestTimeoutMs() { return requestTimeoutMs; }
@@ -44,6 +63,10 @@ public class ScoringProperties {
             throw new IllegalArgumentException("AI model is invalid");
         if (apiKey != null && !apiKey.isBlank() && apiKey.length() > 4096)
             throw new IllegalArgumentException("AI API key is invalid");
+        if (authHeader != null && !authHeader.isBlank() && !authHeader.matches("[A-Za-z0-9-]{1,64}"))
+            throw new IllegalArgumentException("AI auth header name is invalid");
+        if (authScheme != null && authScheme.length() > 32)
+            throw new IllegalArgumentException("AI auth scheme is invalid");
         if ("openai-compatible".equals(provider)) {
             if (model == null || model.isBlank())
                 throw new IllegalArgumentException("AI model is required");

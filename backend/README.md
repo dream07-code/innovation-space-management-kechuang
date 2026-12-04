@@ -136,6 +136,8 @@ AI_SCORING_ENABLED=false
 AI_PROVIDER=disabled|mock|heuristic|openai-compatible
 AI_BASE_URL=
 AI_API_KEY=
+AI_AUTH_HEADER=Authorization
+AI_AUTH_SCHEME=Bearer
 AI_MODEL=
 AI_MAX_RETRIES=2
 AI_MAX_CONCURRENCY=2
@@ -150,6 +152,8 @@ MEMBERSHIP_REMOVAL_BATCH_SIZE=500
 ```
 
 评分规则见 `ScoringRubric`，当前版本 `v2`：日报/周报分别给出 1–3 分档位，只看内容的具体性、可检验收获与反思，不按篇幅或文风加减分；正文按不可信数据处理。`heuristic` 为本地确定性近似（按档位规则打分，不调用外部服务，适合联调演示），`mock` 固定返回 3 分仅供测试。
+
+`AI_BASE_URL` 只填**纯 origin**（客户端自己拼 `/v1/chat/completions`），例如 `https://api.xiaomimimo.com`。鉴权头默认 `Authorization: Bearer <key>`；只认 `api-key` 的厂商把 `AI_AUTH_HEADER` 设为 `api-key`、`AI_AUTH_SCHEME` 留空即可。模型把 JSON 包在 ```json 围栏里也能正常解析（解析前会剥围栏）。
 
 默认关闭，未配置 Key 不调用外部服务；`AI_WORKER_SCHEDULING_ENABLED=true
 REPORT_POINTS_POLICY_STATUS=PENDING_CONFIRMATION

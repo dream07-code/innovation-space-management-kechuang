@@ -1,5 +1,6 @@
 package io.github.dream07code.innovationspace.ai.problemgen;
 
+import io.github.dream07code.innovationspace.ai.AiResponseText;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -45,7 +46,7 @@ public class OpenAiCompatibleProblemGenerator implements ProblemGenerator {
             var httpRequest =
                     HttpRequest.newBuilder(URI.create(endpoint()))
                             .timeout(Duration.ofMillis(properties.getRequestTimeoutMs()))
-                            .header("Authorization", "Bearer " + properties.getApiKey())
+                            .header(properties.authHeaderName(), properties.authHeaderValue())
                             .header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
@@ -58,7 +59,7 @@ public class OpenAiCompatibleProblemGenerator implements ProblemGenerator {
                         json.readTree(new String(bytes, StandardCharsets.UTF_8))
                                 .at("/choices/0/message/content")
                                 .asText();
-                return ProblemDraftParser.parse(content);
+                return ProblemDraftParser.parse(AiResponseText.unwrapJson(content));
             }
         } catch (Unavailable | ProblemDraftParser.InvalidDraft error) {
             throw error;

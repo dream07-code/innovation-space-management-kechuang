@@ -48,7 +48,7 @@ public class OpenAiCompatibleTutorChatAi implements TutorChatAi {
             var request =
                     HttpRequest.newBuilder(URI.create(endpoint()))
                             .timeout(Duration.ofMillis(properties.getRequestTimeoutMs()))
-                            .header("Authorization", "Bearer " + properties.getApiKey())
+                            .header(properties.authHeaderName(), properties.authHeaderValue())
                             .header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();

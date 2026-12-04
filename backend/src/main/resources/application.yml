@@ -104,6 +104,10 @@ app:
     provider: ${AI_PROVIDER:disabled}
     base-url: ${AI_BASE_URL:}
     api-key: ${AI_API_KEY:}
+    # 鉴权头可配：默认 Authorization: Bearer；只认 api-key 的厂商（如小米 MiMo）
+    # 设 AI_AUTH_HEADER=api-key、AI_AUTH_SCHEME= 留空即可。
+    auth-header: ${AI_AUTH_HEADER:Authorization}
+    auth-scheme: ${AI_AUTH_SCHEME:Bearer}
     model: ${AI_MODEL:}
     connect-timeout-ms: ${AI_CONNECT_TIMEOUT_MS:3000}
     request-timeout-ms: ${AI_REQUEST_TIMEOUT_MS:30000}

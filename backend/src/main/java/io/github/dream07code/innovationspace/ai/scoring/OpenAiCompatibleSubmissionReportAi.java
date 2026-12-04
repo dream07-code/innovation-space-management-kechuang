@@ -1,5 +1,6 @@
 package io.github.dream07code.innovationspace.ai.scoring;
 
+import io.github.dream07code.innovationspace.ai.AiResponseText;
 
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
 import java.net.URI;
@@ -49,7 +50,7 @@ public class OpenAiCompatibleSubmissionReportAi implements SubmissionReportAi {
             var request =
                     HttpRequest.newBuilder(URI.create(endpoint()))
                             .timeout(Duration.ofMillis(properties.getRequestTimeoutMs()))
-                            .header("Authorization", "Bearer " + properties.getApiKey())
+                            .header(properties.authHeaderName(), properties.authHeaderValue())
                             .header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
@@ -62,7 +63,7 @@ public class OpenAiCompatibleSubmissionReportAi implements SubmissionReportAi {
                         json.readTree(new String(bytes, StandardCharsets.UTF_8))
                                 .at("/choices/0/message/content")
                                 .asText();
-                return parse(content);
+                return parse(AiResponseText.unwrapJson(content));
             }
         } catch (Unavailable error) {
             throw error;
