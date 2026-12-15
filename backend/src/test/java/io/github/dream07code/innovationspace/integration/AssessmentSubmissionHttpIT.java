@@ -189,9 +189,47 @@ class AssessmentSubmissionHttpIT {
         assertFalse(run.body().contains("practice marker"));
         assertFalse(run.body().contains("stdout"));
         assertFalse(run.body().contains("stderr"));
+        // 练习留痕会回传 attemptId，前端据此给出「查看 AI 批改报告」入口
+        assertTrue(HttpTestSupport.json(run).at("/data/attemptId").asText().matches("^[1-9][0-9]{0,18}$"));
 
         assertEquals(403, send(adminToken, "POST", "/api/v1/assessment-problems/" + problemId + "/practice-run",
                 "{\"language\":\"java\",\"code\":\"class Main{}\"}", UUID.randomUUID().toString()).statusCode());
+    }
+
+    @Test
+    void practiceReportAndDetailAreOwnerOnlyAndDoNotTouchFormalResults() throws Exception {
+        var before = jdbc.queryForObject("SELECT COUNT(*) FROM assessment_submission", Integer.class);
+        var run = send(studentToken, "POST", "/api/v1/assessment-problems/" + problemId + "/practice-run",
+                "{\"language\":\"java\",\"code\":\"class Main { /* practice marker */ }\"}",
+                UUID.randomUUID().toString());
+        assertEquals(200, run.statusCode());
+        String attemptId = HttpTestSupport.json(run).at("/data/attemptId").asText();
+
+        var detail = send(studentToken, "GET", "/api/v1/practice-attempts/" + attemptId, null, null);
+        assertEquals(200, detail.statusCode());
+        ContractAssertions.response("GET", "/api/v1/practice-attempts/" + attemptId, detail);
+        assertEquals(problemId, HttpTestSupport.json(detail).at("/data/problemId").asText());
+        assertEquals("ACCEPTED", HttpTestSupport.json(detail).at("/data/verdict").asText());
+        assertTrue(detail.body().contains("practice marker"));
+
+        var report = send(studentToken, "GET", "/api/v1/practice-attempts/" + attemptId + "/report", null, null);
+        assertEquals(200, report.statusCode());
+        ContractAssertions.response("GET", "/api/v1/practice-attempts/" + attemptId + "/report", report);
+        assertEquals("PRACTICE", HttpTestSupport.json(report).at("/data/source").asText());
+        assertEquals(attemptId, HttpTestSupport.json(report).at("/data/submission/id").asText());
+        assertEquals("ACCEPTED", HttpTestSupport.json(report).at("/data/judge/verdict").asText());
+        assertEquals(0, HttpTestSupport.json(report).at("/data/paperQuestions").size());
+        assertTrue(HttpTestSupport.json(report).at("/data/recommendation/rule").isTextual());
+
+        // 别人的练习记录与不存在一样 404，不暴露同学练过什么；教职员不走学生练习通道
+        assertEquals(404, send(otherStudentToken, "GET", "/api/v1/practice-attempts/" + attemptId + "/report", null, null).statusCode());
+        assertEquals(404, send(otherStudentToken, "GET", "/api/v1/practice-attempts/" + attemptId, null, null).statusCode());
+        assertEquals(404, send(studentToken, "GET", "/api/v1/practice-attempts/99999999/report", null, null).statusCode());
+        assertEquals(403, send(adminToken, "GET", "/api/v1/practice-attempts/" + attemptId + "/report", null, null).statusCode());
+
+        // 练习报告只读：不产生正式提交，也不写成绩
+        assertEquals(before, jdbc.queryForObject("SELECT COUNT(*) FROM assessment_submission", Integer.class));
+        assertEquals(0, jdbc.queryForObject("SELECT COUNT(*) FROM assessment_result", Integer.class));
     }
 
     @Test

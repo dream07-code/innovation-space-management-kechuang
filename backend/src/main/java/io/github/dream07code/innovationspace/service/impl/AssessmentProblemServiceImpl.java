@@ -14,6 +14,7 @@ import io.github.dream07code.innovationspace.dto.ProblemRunRequest;
 import io.github.dream07code.innovationspace.dto.ProblemTestCaseRequest;
 import io.github.dream07code.innovationspace.dto.ProblemUpdateRequest;
 import io.github.dream07code.innovationspace.dto.ProblemVersionRequest;
+import io.github.dream07code.innovationspace.ai.scoring.SubmissionReportAi;
 import io.github.dream07code.innovationspace.entity.AssessmentProblem;
 import io.github.dream07code.innovationspace.entity.AssessmentItem;
 import io.github.dream07code.innovationspace.entity.AssessmentSubmission;
@@ -24,6 +25,7 @@ import io.github.dream07code.innovationspace.enums.ProblemStatus;
 import io.github.dream07code.innovationspace.judge.AssessmentJudgeWorker;
 import io.github.dream07code.innovationspace.judge.FunctionHarness;
 import io.github.dream07code.innovationspace.judge.OjJudgeResult;
+import io.github.dream07code.innovationspace.judge.OjVerdict;
 import io.github.dream07code.innovationspace.mapper.AssessmentItemMapper;
 import io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper;
 import io.github.dream07code.innovationspace.mapper.AssessmentSubmissionMapper;
@@ -38,6 +40,7 @@ import io.github.dream07code.innovationspace.service.support.AssessmentStatePoli
 import io.github.dream07code.innovationspace.vo.AssessmentProblemDetailVO;
 import io.github.dream07code.innovationspace.vo.JudgeCaseResultVO;
 import io.github.dream07code.innovationspace.vo.JudgeRunVO;
+import io.github.dream07code.innovationspace.vo.PracticeAttemptDetailVO;
 import io.github.dream07code.innovationspace.vo.ProblemExampleVO;
 import io.github.dream07code.innovationspace.vo.ProblemImportErrorVO;
 import io.github.dream07code.innovationspace.vo.ProblemImportResultVO;
@@ -58,6 +61,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -76,6 +80,10 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
     private static final int IMPORT_MAX_BYTES = 5 * 1024 * 1024;
     private static final Set<String> LANGUAGES = Set.of("java", "python", "cpp", "javascript", "go", "rust");
     private static final int TRIAL_PER_MINUTE = 10;
+    /** 练习失败用例快照上限：与批改报告展示的失败用例条数一致（最多 3 条）。 */
+    private static final int SNAPSHOT_MAX_FAILED_CASES = 3;
+    /** 快照单字段上限：报告给模型的输入本就会再截断到 500 字符，这里只防超长测试点撑爆行。 */
+    private static final int SNAPSHOT_MAX_FIELD_CHARS = 1000;
 
     private final AssessmentProblemMapper problems;
     private final ProblemAssessmentTestCaseMapper assessmentCases;
@@ -442,7 +450,9 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
             return trialResult(id, request.language(), request.code());
         }
         OjJudgeResult result = judgeWorker.practice(id, request.language(), request.code());
-        recordPracticeAttempt(id, actor.memberId(), request.language(), request.code(), result);
+        Long attemptId =
+                recordPracticeAttempt(
+                        id, actor.memberId(), request.language(), request.code(), result, practiceTestCaseList);
         List<JudgeCaseResultVO> details = new ArrayList<>();
         for (var testCaseResult : result.testCaseResults()) {
             int index = testCaseResult.position() - 1;
@@ -467,18 +477,46 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
                 result.timeMs(),
                 result.memoryKb(),
                 result.safeError(),
-                details);
+                details,
+                attemptId == null ? null : String.valueOf(attemptId));
+    }
+
+    @Override
+    public PracticeAttemptDetailVO practiceAttempt(long attemptId, SessionPrincipal actor) {
+        requireStudent(actor);
+        ProblemPracticeAttempt attempt = attempts.selectById(attemptId);
+        // 别人的练习记录与不存在同样 404，避免用 id 探测同学练过什么。
+        if (attempt == null || !Objects.equals(attempt.getMemberId(), actor.memberId())) {
+            throw ApiException.notFound();
+        }
+        return new PracticeAttemptDetailVO(
+                String.valueOf(attempt.getId()),
+                String.valueOf(attempt.getProblemId()),
+                attempt.getLanguage(),
+                attempt.getCode() == null ? "" : attempt.getCode(),
+                attempt.getVerdict(),
+                attempt.getPassedTestCases() == null ? 0 : attempt.getPassedTestCases(),
+                attempt.getTotalTestCases() == null ? 0 : attempt.getTotalTestCases(),
+                TimeFormat.toOffset(attempt.getCreatedAt()).toString());
     }
 
     /**
-     * 记一条练习运行，供学习画像统计活动指标（提交数、做题数、通过率），
-     * 同时留下代码供错题本「重做」回填。
+     * 记一条练习运行，供学习画像统计活动指标（提交数、做题数、通过率）、
+     * 批改报告取失败用例快照，同时留下代码供错题本「重做」回填。
      *
-     * <p>练习本身不产生提交号、不产生成绩；写失败也只记日志，
-     * 不回滚判题结果——学生已经拿到判题输出了，不该因为统计写不进去而报错。
+     * <p>练习本身不产生提交号、不产生成绩；写失败也只记日志并返回 null，
+     * 不回滚判题结果——学生已经拿到判题输出了，不该因为统计写不进去而报错，
+     * 前端拿不到 attemptId 就不显示「查看批改报告」入口。
+     *
+     * @return 练习记录 id；写入失败返回 null
      */
-    private void recordPracticeAttempt(
-            long problemId, long memberId, String language, String code, OjJudgeResult result) {
+    private Long recordPracticeAttempt(
+            long problemId,
+            long memberId,
+            String language,
+            String code,
+            OjJudgeResult result,
+            List<ProblemTestCaseVO> practiceTestCases) {
         try {
             ProblemPracticeAttempt attempt = new ProblemPracticeAttempt();
             attempt.setProblemId(problemId);
@@ -486,13 +524,59 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
             attempt.setLanguage(language);
             attempt.setCode(code);
             attempt.setVerdict(result.verdict().name());
+            attempt.setSafeError(result.safeError());
             attempt.setPassedTestCases(result.passedTestCases());
             attempt.setTotalTestCases(result.totalTestCases());
+            attempt.setFailedCases(failedCasesSnapshot(result, practiceTestCases));
+            attempt.setTimeMs(result.timeMs());
+            attempt.setMemoryKb(result.memoryKb());
             attempt.setCreatedAt(nowUtc());
             attempts.insert(attempt);
+            return attempt.getId();
         } catch (RuntimeException error) {
             LOG.warn("Failed to record practice attempt problemId={} memberId={}", problemId, memberId, error);
+            return null;
         }
+    }
+
+    /**
+     * 失败用例快照：最多 3 条，字段截断。
+     *
+     * <p>练习判题不写 oj_test_case_result，报告只能靠这份快照解释错因；
+     * 输入与期望输出按测试点 position 对上，判完立刻存，不事后重跑补算。
+     */
+    private String failedCasesSnapshot(OjJudgeResult result, List<ProblemTestCaseVO> practiceTestCases) {
+        List<SubmissionReportAi.FailedCase> cases = new ArrayList<>();
+        for (var caseResult : result.testCaseResults()) {
+            if (cases.size() >= SNAPSHOT_MAX_FAILED_CASES) {
+                break;
+            }
+            if (caseResult.verdict() == OjVerdict.ACCEPTED) {
+                continue;
+            }
+            int index = caseResult.position() - 1;
+            if (index < 0 || index >= practiceTestCases.size()) {
+                continue;
+            }
+            ProblemTestCaseVO testCase = practiceTestCases.get(index);
+            cases.add(
+                    new SubmissionReportAi.FailedCase(
+                            caseResult.position(),
+                            caseResult.verdict().name(),
+                            snapshotField(testCase.input()),
+                            snapshotField(caseResult.actualOutput()),
+                            snapshotField(testCase.expectedOutput())));
+        }
+        return cases.isEmpty() ? null : Jsons.toJson(cases);
+    }
+
+    private static String snapshotField(String value) {
+        if (value == null) {
+            return null;
+        }
+        return value.length() <= SNAPSHOT_MAX_FIELD_CHARS
+                ? value
+                : value.substring(0, SNAPSHOT_MAX_FIELD_CHARS) + "…（已截断）";
     }
 
     /**
@@ -532,7 +616,8 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
                 result.timeMs(),
                 result.memoryKb(),
                 result.safeError(),
-                List.of(detail));
+                List.of(detail),
+                null);
     }
 
     private boolean allowTrial(SessionPrincipal actor) {
@@ -579,8 +664,9 @@ public class AssessmentProblemServiceImpl implements AssessmentProblemService {
             throw ApiException.notFound();
         }
         // 别人 AI 生成的专属题不对其他学生开放：列表已过滤，这里兜住按 id 直接访问。
+        // 注意包装 Long 必须用 equals 比较，>127 时 == 会因引用不同恒为 false 造成本人也 404。
         Long owner = row.getOwnerMemberId();
-        if (owner != null && owner != actor.memberId()) {
+        if (owner != null && !Objects.equals(owner, actor.memberId())) {
             throw ApiException.notFound();
         }
     }

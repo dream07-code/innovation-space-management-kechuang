@@ -14,7 +14,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { ArrowLeft, MagicStick, Refresh, RefreshLeft } from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
-import { getAssessmentSubmission, getSubmissionReport } from '@/api/modules/oj'
+import { getAssessmentSubmission, getPracticeReport, getSubmissionReport } from '@/api/modules/oj'
 import { describeError, toApiError } from '@/api/errors'
 import { difficultyMetaLabel, languageLabel, verdictMeta } from '@/components/ojMeta'
 import SubmissionTutorDrawer from '@/components/SubmissionTutorDrawer.vue'
@@ -26,7 +26,17 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 
+/**
+ * 练习与考核提交共用这一页：路由名决定来源，报告结构一致（source 字段区分）。
+ * 练习报告没有「问 AI 助教」（助教上下文按提交 id 组装），推荐与重做都跳回练习页。
+ */
+const isPractice = computed(
+  () => route.name === 'oj-practice-report' || typeof route.params.attemptId === 'string',
+)
 const submissionId = computed(() => route.params.submissionId as string)
+const attemptId = computed(() => route.params.attemptId as string)
+/** 当前报告对应的记录 id：练习取 attemptId，提交取 submissionId。 */
+const reportId = computed(() => (isPractice.value ? attemptId.value : submissionId.value))
 const report = ref<SubmissionReport | null>(null)
 const loading = ref(false)
 const errorMessage = ref('')
@@ -54,7 +64,9 @@ async function load(): Promise<void> {
   loading.value = true
   errorMessage.value = ''
   try {
-    report.value = await getSubmissionReport(submissionId.value)
+    report.value = isPractice.value
+      ? await getPracticeReport(reportId.value)
+      : await getSubmissionReport(reportId.value)
   } catch (error) {
     const apiError = toApiError(error)
     errorMessage.value = describeError(apiError)
@@ -67,6 +79,10 @@ async function load(): Promise<void> {
 function goProblem(): void {
   const problem = recommendation.value?.problem
   if (!problem) return
+  if (isPractice.value) {
+    void router.push({ name: 'oj-practice-code', params: { problemId: problem.id } })
+    return
+  }
   void router.push({ name: 'oj-problem-detail', params: { problemId: problem.id } })
 }
 
@@ -84,6 +100,17 @@ function goProblemById(problemId: string): void {
  * 而不是「该题最近一次提交」——连着交几次时两者可能不是同一份。
  */
 async function redoProblem(): Promise<void> {
+  // 练习没有正式提交号：直接回练习页，按练习记录 id 回填当时提交的代码。
+  if (isPractice.value) {
+    const problem = report.value?.problem
+    if (!problem) return
+    await router.push({
+      name: 'oj-practice-code',
+      params: { problemId: problem.id },
+      query: { restorePractice: attemptId.value },
+    })
+    return
+  }
   redoLoading.value = true
   try {
     const submission = await getAssessmentSubmission(submissionId.value)
@@ -109,7 +136,7 @@ onMounted(load)
         <div class="page__header">
           <div class="page__title">
             <el-button :icon="ArrowLeft" text @click="router.back()">返回</el-button>
-            <span>AI 批改报告 · 提交 {{ submissionId }}</span>
+            <span>AI 批改报告 · {{ isPractice ? '练习' : '提交' }} {{ reportId }}</span>
           </div>
           <div class="page__actions">
             <el-button
@@ -125,6 +152,7 @@ onMounted(load)
               重做本题
             </el-button>
             <el-button
+              v-if="!isPractice"
               class="ai-cta"
               type="primary"
               :icon="MagicStick"
@@ -144,14 +172,20 @@ onMounted(load)
         :closable="false"
         show-icon
         :title="errorMessage"
-        description="判题尚未完成时报告不可用，请等提交状态变为「已判定」后重试。"
+        :description="
+          isPractice
+            ? '练习记录不存在，或不属于当前账号。'
+            : '判题尚未完成时报告不可用，请等提交状态变为「已判定」后重试。'
+        "
       />
 
       <template v-else-if="report">
         <div class="report-summary">
           <div class="summary-item">
-            <span class="summary-item__label">考核</span>
-            <span class="summary-item__value">{{ report.submission.assessmentTitle ?? '—' }}</span>
+            <span class="summary-item__label">{{ isPractice ? '来源' : '考核' }}</span>
+            <span class="summary-item__value">
+              {{ isPractice ? '题库练习' : (report.submission.assessmentTitle ?? '—') }}
+            </span>
           </div>
           <div class="summary-item">
             <span class="summary-item__label">题目</span>
@@ -186,7 +220,7 @@ onMounted(load)
             </span>
           </div>
           <div class="summary-item">
-            <span class="summary-item__label">提交时间</span>
+            <span class="summary-item__label">{{ isPractice ? '练习时间' : '提交时间' }}</span>
             <span class="summary-item__value">{{ formatDateTime(report.submission.submittedAt) }}</span>
           </div>
         </div>
@@ -282,7 +316,7 @@ onMounted(load)
     </el-card>
 
     <SubmissionTutorDrawer
-      v-if="report"
+      v-if="report && !isPractice"
       v-model="tutorOpen"
       :submission-id="submissionId"
       :problem-title="report.problem.title"

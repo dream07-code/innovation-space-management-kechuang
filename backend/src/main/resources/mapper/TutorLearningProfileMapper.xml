@@ -66,7 +66,8 @@
         ) t
     </select>
 
-    <!-- 公开题库候选题（推荐练习用），按 id 升序取前 limit 个。 -->
+    <!-- 公开题库候选题（推荐练习用），按 id 升序取前 limit 个。
+         只取该学生可见的题：公共题与本人 AI 专属题，避免推到别人的专属题（点进去 404）。 -->
     <select id="selectPublishedProblems" resultType="io.github.dream07code.innovationspace.mapper.TutorLearningProfileMapper$CandidateRow">
         SELECT id         AS id,
                title      AS title,
@@ -74,6 +75,7 @@
                tags       AS tags
         FROM assessment_problem
         WHERE status = 'PUBLISHED'
+          AND (owner_member_id IS NULL OR owner_member_id = #{memberId})
         ORDER BY id
         LIMIT #{limit}
     </select>

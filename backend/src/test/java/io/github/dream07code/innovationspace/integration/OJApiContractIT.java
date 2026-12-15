@@ -35,6 +35,8 @@ class OJApiContractIT {
                 "/api/v1/assessment-submissions/{submissionId}",
                 "/api/v1/assessment-submissions/{submissionId}/code",
                 "/api/v1/assessment-submissions/{submissionId}/report",
+                "/api/v1/practice-attempts/{attemptId}/report",
+                "/api/v1/practice-attempts/{attemptId}",
                 "/api/v1/assessment-submissions/{submissionId}/reviews",
                 "/api/v1/tutor/chat",
                 "/api/v1/tutor/conversations",
@@ -76,6 +78,7 @@ class OJApiContractIT {
                 "OjPracticeTestCaseResult",
                 "OjPracticeRunResult",
                 "OjPracticeRunResponse",
+                "PracticeAttemptDetailResponse",
                 "CreateAssessmentSubmissionRequest",
                 "CreateAssessmentReviewRequest",
                 "AssessmentResponse",
@@ -110,6 +113,7 @@ class OJApiContractIT {
         var reportData = ((io.swagger.v3.oas.models.media.ObjectSchema) report.getProperties().get("data"));
         assertTrue(reportData.getProperties().containsKey("ai"));
         assertTrue(reportData.getProperties().containsKey("recommendation"));
+        assertTrue(reportData.getRequired().contains("source"), "报告需标明来源（提交/练习）");
         assertFalse(reportData.getProperties().containsKey("code"));
         assertFalse(reportData.getProperties().containsKey("rawResponse"));
 

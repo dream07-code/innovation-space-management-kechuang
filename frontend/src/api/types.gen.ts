@@ -1950,6 +1950,113 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/practice-attempts/{attemptId}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: components["parameters"]["PracticeAttemptId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 题库练习的 AI 批改报告（仅学生本人）
+         * @description 与考核提交报告同构（`source=PRACTICE`）：判题结论、失败用例（判题时留存的快照，最多 3 条）
+         *     与代码来自本人练习记录，题干取自题库，推荐下一题在本人可见的公开题里按难度规则挑选。
+         *     只读聚合，不写成绩、积分，也不产生提交号；别人的练习记录与不存在同样返回 404。
+         *     AI 未配置或调用失败时仍返回 200，`ai.available=false` 并在 `ai.error` 给出可展示原因，
+         *     绝不返回占位批改内容。
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    attemptId: components["parameters"]["PracticeAttemptId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 成功；AI 不可用时 available=false 并在 error 给出原因。 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SubmissionReportResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest"];
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                405: components["responses"]["MethodNotAllowed"];
+                429: components["responses"]["TooManyRequests"];
+                500: components["responses"]["InternalError"];
+                503: components["responses"]["Unavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/practice-attempts/{attemptId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: components["parameters"]["PracticeAttemptId"];
+            };
+            cookie?: never;
+        };
+        /**
+         * 单次练习记录详情（仅学生本人，重做回填代码用）
+         * @description 只返回本人的练习记录，别人的记录与不存在同样 404。练习不产生正式提交号，
+         *     「批改报告 → 重做本题」按练习记录 id 回填当时提交的语言与代码。
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    attemptId: components["parameters"]["PracticeAttemptId"];
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description 成功。 */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PracticeAttemptDetailResponse"];
+                    };
+                };
+                400: components["responses"]["BadRequest"];
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                404: components["responses"]["NotFound"];
+                405: components["responses"]["MethodNotAllowed"];
+                429: components["responses"]["TooManyRequests"];
+                500: components["responses"]["InternalError"];
+                503: components["responses"]["Unavailable"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tutor/chat": {
         parameters: {
             query?: never;
@@ -3936,6 +4043,11 @@ export interface components {
             /** @example Success */
             message: string;
             data: {
+                /**
+                 * @description 报告来源：SUBMISSION=考核提交，PRACTICE=题库练习。两类报告结构一致。
+                 * @enum {string}
+                 */
+                source: "SUBMISSION" | "PRACTICE";
                 submission: {
                     /** @description 十进制字符串 ID。 */
                     id: string;
@@ -4354,12 +4466,33 @@ export interface components {
             memoryKb: number;
             safeError: string | null;
             testCaseResults: components["schemas"]["OjPracticeTestCaseResult"][];
+            /** @description 本次练习留痕记录 id，用于查看 AI 批改报告；未配置练习测试点退回试运行、或留痕写入失败时为 null。 */
+            attemptId?: string | null;
         };
         OjPracticeRunResponse: {
             /** @enum {string} */
             code: "OK" | "INVALID_REQUEST";
             message: string;
             data: components["schemas"]["OjPracticeRunResult"];
+        };
+        PracticeAttemptDetailResponse: {
+            /** @enum {string} */
+            code: "OK";
+            /** @example Success */
+            message: string;
+            data: {
+                /** @description 练习记录 id（十进制字符串）。 */
+                id: string;
+                problemId: string;
+                /** @enum {string} */
+                language: "java" | "python" | "cpp" | "javascript" | "go" | "rust";
+                code: string;
+                /** @enum {string} */
+                verdict: "ACCEPTED" | "WRONG_ANSWER" | "TIME_LIMIT_EXCEEDED" | "MEMORY_LIMIT_EXCEEDED" | "RUNTIME_ERROR" | "COMPILATION_ERROR" | "INTERNAL_ERROR";
+                passedTestCases: number;
+                totalTestCases: number;
+                createdAt: string;
+            };
         };
         CreateAssessmentSubmissionRequest: {
             problemId: string;
@@ -6050,6 +6183,7 @@ export interface components {
         AssessmentId: string;
         ProblemId: string;
         SubmissionId: string;
+        PracticeAttemptId: string;
         Page: number;
         Size: number;
         /** @description UUID；同一用户+方法+路径+key 的成功结果保留24小时，同 key 不同请求体409。 */

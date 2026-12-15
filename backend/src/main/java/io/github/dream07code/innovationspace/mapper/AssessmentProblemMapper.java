@@ -48,7 +48,14 @@ public interface AssessmentProblemMapper extends BaseMapper<AssessmentProblem> {
             @Param("difficulty") String difficulty,
             @Param("excludeProblemId") long excludeProblemId);
 
-    /** 全题库同难度的下一道公开题（按 id 升序）。 */
+    /**
+     * 全题库同难度的下一道公开题（按 id 升序）。
+     *
+     * <p>只推给该学生可见的题：公共题（owner 为空）或本人的 AI 专属题，
+     * 避免把别的学生的专属题推出去、点进去却 404。
+     */
     NextProblemRow selectNextProblemByDifficulty(
-            @Param("difficulty") String difficulty, @Param("excludeProblemId") long excludeProblemId);
+            @Param("difficulty") String difficulty,
+            @Param("excludeProblemId") long excludeProblemId,
+            @Param("viewerMemberId") Long viewerMemberId);
 }

@@ -84,6 +84,7 @@
         WHERE status = 'PUBLISHED'
           AND difficulty = #{difficulty}
           AND id &lt;&gt; #{excludeProblemId}
+          AND (owner_member_id IS NULL OR owner_member_id = #{viewerMemberId})
         ORDER BY id
         LIMIT 1
     </select>

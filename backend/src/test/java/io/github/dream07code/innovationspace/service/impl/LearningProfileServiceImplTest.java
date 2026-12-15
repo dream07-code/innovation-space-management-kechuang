@@ -62,7 +62,7 @@ class LearningProfileServiceImplTest {
         assertNull(overview.get("averageScore"));
         verify(repository).deleteProfile(MEMBER_ID);
         verify(repository, never()).saveProfile(org.mockito.ArgumentMatchers.any());
-        verify(repository, never()).publishedProblems(anyInt());
+        verify(repository, never()).publishedProblems(anyLong(), anyInt());
     }
 
     @Test
@@ -76,7 +76,7 @@ class LearningProfileServiceImplTest {
                                         2L, "滑动窗口", "MEDIUM", List.of("数组", "滑动窗口"), 1, false, NOW.minusSeconds(30))));
         when(repository.averagePublishedScore(MEMBER_ID)).thenReturn(82);
         when(repository.practiceAttemptCount(MEMBER_ID)).thenReturn(4);
-        when(repository.publishedProblems(500))
+        when(repository.publishedProblems(MEMBER_ID, 500))
                 .thenReturn(
                         List.of(
                                 new CandidateProblem(1L, "两数之和", "EASY", List.of("数组")),
@@ -130,7 +130,7 @@ class LearningProfileServiceImplTest {
                                         4L, "数组去重", "EASY", List.of("数组"), 0, true, NOW.minusSeconds(10))));
         when(repository.averagePublishedScore(MEMBER_ID)).thenReturn(null);
         when(repository.practiceAttemptCount(MEMBER_ID)).thenReturn(2);
-        when(repository.publishedProblems(500)).thenReturn(List.of());
+        when(repository.publishedProblems(MEMBER_ID, 500)).thenReturn(List.of());
 
         var body = service.profile(ACTOR);
 

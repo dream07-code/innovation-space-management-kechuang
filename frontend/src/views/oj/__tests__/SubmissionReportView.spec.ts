@@ -6,14 +6,20 @@ import SubmissionReportView from '@/views/oj/SubmissionReportView.vue'
 
 const push = vi.hoisted(() => vi.fn<(route: unknown) => void>())
 const back = vi.hoisted(() => vi.fn<() => void>())
+const routeState = vi.hoisted(() => ({
+  name: 'oj-submission-report',
+  params: { submissionId: '9301' } as Record<string, string>,
+}))
 const mocks = vi.hoisted(() => ({
   getSubmissionReport: vi.fn<(id: string) => Promise<unknown>>(),
+  getPracticeReport: vi.fn<(id: string) => Promise<unknown>>(),
   getAssessmentSubmission: vi.fn<(id: string) => Promise<unknown>>(),
   isStudent: { value: true },
 }))
 
 vi.mock('@/api/modules/oj', () => ({
   getSubmissionReport: mocks.getSubmissionReport,
+  getPracticeReport: mocks.getPracticeReport,
   getAssessmentSubmission: mocks.getAssessmentSubmission,
 }))
 vi.mock('@/stores/auth', () => ({
@@ -24,12 +30,13 @@ vi.mock('@/stores/auth', () => ({
   }),
 }))
 vi.mock('vue-router', () => ({
-  useRoute: () => ({ params: { submissionId: '9301' } }),
+  useRoute: () => routeState,
   useRouter: () => ({ push, back }),
 }))
 
 function report(overrides: Record<string, unknown> = {}) {
   return {
+    source: 'SUBMISSION',
     submission: {
       id: '9301',
       status: 'JUDGED',
@@ -94,9 +101,12 @@ function mountView() {
 
 beforeEach(() => {
   mocks.getSubmissionReport.mockReset()
+  mocks.getPracticeReport.mockReset()
   mocks.getAssessmentSubmission.mockReset()
   mocks.isStudent.value = true
   push.mockReset()
+  routeState.name = 'oj-submission-report'
+  routeState.params = { submissionId: '9301' }
 })
 
 describe('SubmissionReportView', () => {
@@ -248,5 +258,53 @@ describe('SubmissionReportView', () => {
 
     expect(wrapper.text()).toContain('判题尚未完成')
     expect(wrapper.text()).not.toContain('推荐下一题')
+  })
+
+  it('练习报告：展示题库练习来源、隐藏助教入口，推荐与重做都回练习页', async () => {
+    routeState.name = 'oj-practice-report'
+    routeState.params = { attemptId: '7101' }
+    mocks.getPracticeReport.mockResolvedValue(
+      report({
+        source: 'PRACTICE',
+        submission: {
+          id: '7101',
+          status: 'JUDGED',
+          language: 'python',
+          memberName: null,
+          submittedAt: '2026-11-08T20:10:00+08:00',
+          judgedAt: '2026-11-08T20:10:00+08:00',
+          assessmentTitle: null,
+        },
+      }),
+    )
+
+    const wrapper = mountView()
+    await flushPromises()
+
+    expect(mocks.getPracticeReport).toHaveBeenCalledWith('7101')
+    expect(mocks.getSubmissionReport).not.toHaveBeenCalled()
+    expect(wrapper.text()).toContain('AI 批改报告 · 练习 7101')
+    expect(wrapper.text()).toContain('题库练习')
+    expect(wrapper.text()).toContain('练习时间')
+    expect(wrapper.text()).toContain('错因解析')
+    // 助教上下文按提交 id 组装，练习报告不提供这个入口
+    expect(wrapper.findAll('button').some((item) => item.text().includes('问 AI 助教'))).toBe(false)
+
+    await wrapper.get('[data-test="redo-problem"]').trigger('click')
+    await flushPromises()
+    expect(mocks.getAssessmentSubmission).not.toHaveBeenCalled()
+    expect(push).toHaveBeenCalledWith({
+      name: 'oj-practice-code',
+      params: { problemId: '9101' },
+      query: { restorePractice: '7101' },
+    })
+
+    const next = wrapper.findAll('button').find((item) => item.text().includes('去做这道题'))
+    expect(next).toBeTruthy()
+    await next!.trigger('click')
+    expect(push).toHaveBeenLastCalledWith({
+      name: 'oj-practice-code',
+      params: { problemId: '9102' },
+    })
   })
 })

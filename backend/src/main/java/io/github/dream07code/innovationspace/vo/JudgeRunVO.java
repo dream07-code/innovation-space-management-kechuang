@@ -10,5 +10,7 @@ public record JudgeRunVO(
         int timeMs,
         int memoryKb,
         String safeError,
-        List<JudgeCaseResultVO> testCaseResults) {
+        List<JudgeCaseResultVO> testCaseResults,
+        /** 本次练习留痕的记录 id，用于查看 AI 批改报告；试运行或留痕写入失败时为 null。 */
+        String attemptId) {
 }

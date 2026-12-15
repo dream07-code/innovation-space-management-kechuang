@@ -5,14 +5,19 @@ import io.github.dream07code.innovationspace.ai.scoring.SubmissionReportAi;
 import io.github.dream07code.innovationspace.ai.scoring.SubmissionReportRubric;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
+import io.github.dream07code.innovationspace.common.util.Jsons;
+import io.github.dream07code.innovationspace.common.util.TimeFormat;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
 import io.github.dream07code.innovationspace.entity.Assessment;
+import io.github.dream07code.innovationspace.entity.AssessmentProblem;
 import io.github.dream07code.innovationspace.entity.AssessmentSubmissionCode;
 import io.github.dream07code.innovationspace.entity.OjTestCaseResult;
+import io.github.dream07code.innovationspace.entity.ProblemPracticeAttempt;
 import io.github.dream07code.innovationspace.mapper.AssessmentMapper;
 import io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper;
 import io.github.dream07code.innovationspace.mapper.AssessmentSubmissionCodeMapper;
 import io.github.dream07code.innovationspace.mapper.OjTestCaseResultMapper;
+import io.github.dream07code.innovationspace.mapper.ProblemPracticeAttemptMapper;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
 import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;
@@ -27,6 +32,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
@@ -61,15 +67,20 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
     private final AssessmentProblemMapper problemRows;
     private final AssessmentSubmissionCodeMapper codes;
     private final OjTestCaseResultMapper testCaseResults;
+    private final ProblemPracticeAttemptMapper practiceAttempts;
     private final SubmissionReportAi ai;
     private final ScoringProperties aiProperties;
     private final Clock clock;
 
-    private final Map<Long, Cached> cache =
+    /**
+      * 缓存 key 必须带来源前缀（SUBMISSION:/PRACTICE:）：提交 id 与练习记录 id 来自两张表，
+      * 数值可能相同，直接用 Long 当 key 会让练习报告拿到另一份提交的 AI 结论。
+      */
+    private final Map<String, Cached> cache =
             Collections.synchronizedMap(
                     new LinkedHashMap<>(16, 0.75f, true) {
                         @Override
-                        protected boolean removeEldestEntry(Map.Entry<Long, Cached> eldest) {
+                        protected boolean removeEldestEntry(Map.Entry<String, Cached> eldest) {
                             return size() > MAX_CACHE_ENTRIES;
                         }
                     });
@@ -83,6 +94,7 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
             AssessmentProblemMapper problemRows,
             AssessmentSubmissionCodeMapper codes,
             OjTestCaseResultMapper testCaseResults,
+            ProblemPracticeAttemptMapper practiceAttempts,
             SubmissionReportAi ai,
             ScoringProperties aiProperties,
             Clock clock) {
@@ -93,6 +105,7 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
         this.problemRows = problemRows;
         this.codes = codes;
         this.testCaseResults = testCaseResults;
+        this.practiceAttempts = practiceAttempts;
         this.ai = ai;
         this.aiProperties = aiProperties;
         this.clock = clock;
@@ -136,11 +149,12 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
                         failedCases(submissionId));
 
         var target = NextProblemPolicy.target(string(problem.get("difficulty")), accepted);
-        var recommendation = recommendation(assessmentId, problemId, target);
+        var recommendation = recommendation(assessmentId, problemId, target, actor.memberId());
 
-        var analysis = analysis(submissionId, input);
+        var analysis = analysis("SUBMISSION:" + submissionId, input);
 
         var out = new LinkedHashMap<String, Object>();
+        out.put("source", "SUBMISSION");
         var submissionOut = new LinkedHashMap<String, Object>();
         submissionOut.put("id", String.valueOf(submissionId));
         submissionOut.put("status", status);
@@ -163,17 +177,137 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
         problemOut.put("timeLimitMs", problem.get("timeLimitMs"));
         out.put("problem", problemOut);
 
+        out.put(
+                "judge",
+                judgeView(
+                        verdict,
+                        accepted,
+                        passed,
+                        total,
+                        judge.get("timeMs"),
+                        judge.get("memoryKb"),
+                        judge.get("safeError") == null ? null : String.valueOf(judge.get("safeError")),
+                        input.failedCases()));
+
+        out.put("ai", aiView(analysis));
+
+        out.put("recommendation", recommendation);
+
+        // 客观题题干来自阅卷汇总接口的 questions 字段，仅管理角色可见（该接口本身要求管理权限）。
+        out.put("paperQuestions", paperQuestions(assessmentId, actor));
+        return out;
+    }
+
+    /**
+     * 题库练习的 AI 批改报告。
+     *
+     * <p>数据来自练习记录（结论、代码、判题快照与失败用例）和题库题干，AI 结论复用同一个
+     * 模型与提示词；推荐下一题没有考核范围，直接从本人可见的公开题里按难度规则找。
+     * 与提交报告一样只读：不写成绩、不写积分、不产生提交号。
+     */
+    @Override
+    public Map<String, Object> practiceReport(long attemptId, SessionPrincipal actor) {
+        if (actor == null || !"STUDENT".equals(actor.role()) || actor.memberId() == null) {
+            throw new ApiException(403, ErrorCode.FORBIDDEN);
+        }
+        ProblemPracticeAttempt attempt = practiceAttempts.selectById(attemptId);
+        // 别人的练习记录与不存在同样 404，避免用 id 探测同学练过什么。
+        if (attempt == null || !Objects.equals(attempt.getMemberId(), actor.memberId())) {
+            throw ApiException.notFound();
+        }
+        AssessmentProblem problem = problemRows.selectById(attempt.getProblemId());
+        if (problem == null) {
+            throw ApiException.notFound();
+        }
+
+        String verdict = string(attempt.getVerdict());
+        boolean accepted = "ACCEPTED".equals(verdict);
+        int passed = attempt.getPassedTestCases() == null ? 0 : attempt.getPassedTestCases();
+        int total = attempt.getTotalTestCases() == null ? 0 : attempt.getTotalTestCases();
+        var input =
+                new SubmissionReportAi.ReportInput(
+                        string(problem.getTitle()),
+                        string(problem.getDifficulty()),
+                        string(problem.getDescription()),
+                        string(attempt.getLanguage()),
+                        attempt.getCode() == null ? "" : attempt.getCode(),
+                        verdict,
+                        passed,
+                        total,
+                        attempt.getSafeError(),
+                        practiceFailedCases(attempt.getFailedCases()));
+
+        var target = NextProblemPolicy.target(string(problem.getDifficulty()), accepted);
+        var recommendation = practiceRecommendation(problem.getId(), target, actor.memberId());
+
+        var analysis = analysis("PRACTICE:" + attemptId, input);
+
+        var out = new LinkedHashMap<String, Object>();
+        out.put("source", "PRACTICE");
+        var submissionOut = new LinkedHashMap<String, Object>();
+        submissionOut.put("id", String.valueOf(attemptId));
+        // 练习判题是同步的：判完即有结论，状态固定按已判定返回。
+        submissionOut.put("status", "JUDGED");
+        submissionOut.put("language", attempt.getLanguage());
+        submissionOut.put("memberName", null);
+        String at = attemptTime(attempt);
+        submissionOut.put("submittedAt", at);
+        submissionOut.put("judgedAt", at);
+        submissionOut.put("assessmentTitle", null);
+        out.put("submission", submissionOut);
+
+        var problemOut = new LinkedHashMap<String, Object>();
+        problemOut.put("id", String.valueOf(problem.getId()));
+        problemOut.put("title", string(problem.getTitle()));
+        problemOut.put("difficulty", string(problem.getDifficulty()));
+        problemOut.put("summary", string(problem.getSummary()));
+        problemOut.put("description", string(problem.getDescription()));
+        problemOut.put("inputFormat", string(problem.getInputFormat()));
+        problemOut.put("outputFormat", string(problem.getOutputFormat()));
+        problemOut.put("tags", Jsons.toStringList(problem.getTags()));
+        problemOut.put("timeLimitMs", problem.getTimeLimitMs());
+        out.put("problem", problemOut);
+
+        out.put(
+                "judge",
+                judgeView(
+                        verdict,
+                        accepted,
+                        passed,
+                        total,
+                        attempt.getTimeMs() == null ? 0 : attempt.getTimeMs(),
+                        attempt.getMemoryKb() == null ? 0 : attempt.getMemoryKb(),
+                        attempt.getSafeError(),
+                        input.failedCases()));
+        out.put("ai", aiView(analysis));
+        out.put("recommendation", recommendation);
+        // 练习不属于任何一场考核，没有本场客观题题面。
+        out.put("paperQuestions", List.of());
+        return out;
+    }
+
+    private Map<String, Object> judgeView(
+            String verdict,
+            boolean accepted,
+            int passed,
+            int total,
+            Object timeMs,
+            Object memoryKb,
+            String safeError,
+            List<SubmissionReportAi.FailedCase> failedCases) {
         var judgeOut = new LinkedHashMap<String, Object>();
         judgeOut.put("verdict", verdict);
         judgeOut.put("accepted", accepted);
         judgeOut.put("passedTestCases", passed);
         judgeOut.put("totalTestCases", total);
-        judgeOut.put("timeMs", judge.get("timeMs"));
-        judgeOut.put("memoryKb", judge.get("memoryKb"));
-        judgeOut.put("safeError", judge.get("safeError"));
-        judgeOut.put("failedCases", input.failedCases());
-        out.put("judge", judgeOut);
+        judgeOut.put("timeMs", timeMs);
+        judgeOut.put("memoryKb", memoryKb);
+        judgeOut.put("safeError", safeError);
+        judgeOut.put("failedCases", failedCases);
+        return judgeOut;
+    }
 
+    private Map<String, Object> aiView(AnalysisResult analysis) {
         var aiOut = new LinkedHashMap<String, Object>();
         aiOut.put("available", analysis.analysis() != null);
         aiOut.put("model", analysis.analysis() == null ? null : analysis.analysis().model());
@@ -185,21 +319,40 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
         if (analysis.error() != null) {
             aiOut.put("error", analysis.error());
         }
-        out.put("ai", aiOut);
+        return aiOut;
+    }
 
-        out.put("recommendation", recommendation);
+    private List<SubmissionReportAi.FailedCase> practiceFailedCases(String json) {
+        if (json == null || json.isBlank()) {
+            return List.of();
+        }
+        try {
+            List<SubmissionReportAi.FailedCase> rows =
+                    Jsons.fromJson(
+                            json,
+                            new tools.jackson.core.type.TypeReference<
+                                    List<SubmissionReportAi.FailedCase>>() {});
+            return rows == null ? List.of() : rows;
+        } catch (RuntimeException error) {
+            // 快照是历史数据，坏行当作没有失败用例，不让整页报告 500。
+            log.debug("practice failed cases snapshot unavailable: {}", error.getMessage());
+            return List.of();
+        }
+    }
 
-        // 客观题题干来自阅卷汇总接口的 questions 字段，仅管理角色可见（该接口本身要求管理权限）。
-        out.put("paperQuestions", paperQuestions(assessmentId, actor));
-        return out;
+    private String attemptTime(ProblemPracticeAttempt attempt) {
+        if (attempt.getCreatedAt() == null) {
+            return null;
+        }
+        return TimeFormat.toOffset(attempt.getCreatedAt()).format(OFFSET);
     }
 
     private record AnalysisResult(
             SubmissionReportAi.Analysis analysis, boolean cached, String generatedAt, String error) {}
 
     /** 命中缓存直接用；未配置或调用失败时返回 null 结论 + 一句可展示的原因，不编造批改内容。 */
-    private AnalysisResult analysis(long submissionId, SubmissionReportAi.ReportInput input) {
-        var hit = cache.get(submissionId);
+    private AnalysisResult analysis(String cacheKey, SubmissionReportAi.ReportInput input) {
+        var hit = cache.get(cacheKey);
         if (hit != null && clock.millis() - hit.createdAt() < CACHE_TTL_MS) {
             return new AnalysisResult(hit.analysis(), true, hit.generatedAt(), null);
         }
@@ -222,10 +375,10 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
         try {
             var analysis = ai.analyze(input);
             String generatedAt = now();
-            cache.put(submissionId, new Cached(analysis, clock.millis(), generatedAt));
+            cache.put(cacheKey, new Cached(analysis, clock.millis(), generatedAt));
             return new AnalysisResult(analysis, false, generatedAt, null);
         } catch (SubmissionReportAi.Unavailable error) {
-            log.warn("AI report unavailable for submission {}: {}", submissionId, error.getMessage());
+            log.warn("AI report unavailable for {}: {}", cacheKey, error.getMessage());
             return new AnalysisResult(null, false, null, "AI 批改暂不可用，请稍后重试。");
         } finally {
             aiSlots.release();
@@ -233,15 +386,30 @@ public class SubmissionReportServiceImpl implements SubmissionReportService {
     }
 
     private Map<String, Object> recommendation(
-            long assessmentId, long problemId, NextProblemPolicy.Target target) {
+            long assessmentId, long problemId, NextProblemPolicy.Target target, Long viewerMemberId) {
         var out = new LinkedHashMap<String, Object>();
         out.put("rule", target.rule());
         out.put("targetDifficulty", target.difficulty());
         var next =
                 problemRows.selectNextProblemInAssessment(assessmentId, target.difficulty(), problemId);
         if (next == null) {
-            next = problemRows.selectNextProblemByDifficulty(target.difficulty(), problemId);
+            next = problemRows.selectNextProblemByDifficulty(target.difficulty(), problemId, viewerMemberId);
         }
+        out.put(
+                "reason",
+                next == null ? target.reason() + "当前题库没有匹配难度的其他题目。" : target.reason());
+        out.put("problem", next == null ? null : nextView(next));
+        return out;
+    }
+
+    /** 练习没有考核范围：直接在本人可见的公开题里找同难度/升一档的下一题。 */
+    private Map<String, Object> practiceRecommendation(
+            long problemId, NextProblemPolicy.Target target, Long viewerMemberId) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("rule", target.rule());
+        out.put("targetDifficulty", target.difficulty());
+        var next =
+                problemRows.selectNextProblemByDifficulty(target.difficulty(), problemId, viewerMemberId);
         out.put(
                 "reason",
                 next == null ? target.reason() + "当前题库没有匹配难度的其他题目。" : target.reason());

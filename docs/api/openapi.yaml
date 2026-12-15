@@ -3803,6 +3803,83 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /api/v1/practice-attempts/{attemptId}/report:
+    parameters:
+    - $ref: '#/components/parameters/PracticeAttemptId'
+    get:
+      tags:
+      - OJ题目
+      summary: 题库练习的 AI 批改报告（仅学生本人）
+      description: |
+        与考核提交报告同构（`source=PRACTICE`）：判题结论、失败用例（判题时留存的快照，最多 3 条）
+        与代码来自本人练习记录，题干取自题库，推荐下一题在本人可见的公开题里按难度规则挑选。
+        只读聚合，不写成绩、积分，也不产生提交号；别人的练习记录与不存在同样返回 404。
+        AI 未配置或调用失败时仍返回 200，`ai.available=false` 并在 `ai.error` 给出可展示原因，
+        绝不返回占位批改内容。
+      x-implementation-status: implemented
+      x-roles:
+      - STUDENT
+      responses:
+        '200':
+          description: 成功；AI 不可用时 available=false 并在 error 给出原因。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionReportResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/v1/practice-attempts/{attemptId}:
+    parameters:
+    - $ref: '#/components/parameters/PracticeAttemptId'
+    get:
+      tags:
+      - OJ题目
+      summary: 单次练习记录详情（仅学生本人，重做回填代码用）
+      description: |
+        只返回本人的练习记录，别人的记录与不存在同样 404。练习不产生正式提交号，
+        「批改报告 → 重做本题」按练习记录 id 回填当时提交的语言与代码。
+      x-implementation-status: implemented
+      x-roles:
+      - STUDENT
+      responses:
+        '200':
+          description: 成功。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PracticeAttemptDetailResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '405':
+          $ref: '#/components/responses/MethodNotAllowed'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   /api/v1/tutor/chat:
     post:
       tags:
@@ -5289,6 +5366,13 @@ paths:
       schema:
         type: string
         pattern: ^[1-9][0-9]{0,18}$
+    PracticeAttemptId:
+      name: attemptId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[1-9][0-9]{0,18}$
     Page:
       name: page
       in: query
@@ -5744,6 +5828,13 @@ components:
         pattern: ^[1-9][0-9]{0,18}$
     SubmissionId:
       name: submissionId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[1-9][0-9]{0,18}$
+    PracticeAttemptId:
+      name: attemptId
       in: path
       required: true
       schema:
@@ -6997,8 +7088,12 @@ components:
         message: {type: string, example: Success}
         data:
           type: object
-          required: [submission, problem, judge, ai, recommendation, paperQuestions]
+          required: [source, submission, problem, judge, ai, recommendation, paperQuestions]
           properties:
+            source:
+              type: string
+              enum: [SUBMISSION, PRACTICE]
+              description: 报告来源：SUBMISSION=考核提交，PRACTICE=题库练习。两类报告结构一致。
             submission:
               type: object
               required: [id, status, language, assessmentTitle]
@@ -7678,6 +7773,11 @@ components:
           type: array
           items: {$ref: '#/components/schemas/OjPracticeTestCaseResult'}
           maxItems: 100
+        attemptId:
+          type: string
+          nullable: true
+          pattern: ^[1-9][0-9]{0,18}$
+          description: 本次练习留痕记录 id，用于查看 AI 批改报告；未配置练习测试点退回试运行、或留痕写入失败时为 null。
       additionalProperties: false
     OjPracticeRunResponse:
       type: object
@@ -7686,6 +7786,32 @@ components:
         code: {type: string, enum: [OK, INVALID_REQUEST]}
         message: {type: string}
         data: {$ref: '#/components/schemas/OjPracticeRunResult'}
+    PracticeAttemptDetailResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string, example: Success}
+        data:
+          type: object
+          required: [id, problemId, language, code, verdict, passedTestCases, totalTestCases, createdAt]
+          properties:
+            id:
+              type: string
+              description: 练习记录 id（十进制字符串）。
+              pattern: ^[1-9][0-9]{0,18}$
+            problemId:
+              type: string
+              pattern: ^[1-9][0-9]{0,18}$
+            language: {type: string, enum: [java, python, cpp, javascript, go, rust]}
+            code: {type: string, maxLength: 200000}
+            verdict:
+              type: string
+              enum: [ACCEPTED, WRONG_ANSWER, TIME_LIMIT_EXCEEDED, MEMORY_LIMIT_EXCEEDED, RUNTIME_ERROR, COMPILATION_ERROR, INTERNAL_ERROR]
+            passedTestCases: {type: integer, minimum: 0}
+            totalTestCases: {type: integer, minimum: 0}
+            createdAt: {type: string}
+          additionalProperties: false
     CreateAssessmentSubmissionRequest:
       type: object
       required: [problemId, language, code]

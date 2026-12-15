@@ -65,7 +65,7 @@ public class LearningProfileServiceImpl implements LearningProfileService {
                 LearningProfileAggregator.aggregate(
                         memberId,
                         attempted,
-                        repository.publishedProblems(MAX_CANDIDATES),
+                        repository.publishedProblems(memberId, MAX_CANDIDATES),
                         averageScore,
                         lastSubmittedAt,
                         clock.instant());

@@ -41,8 +41,12 @@ class PracticeAttemptSchemaIT {
                                     "language",
                                     "code",
                                     "verdict",
+                                    "safe_error",
                                     "passed_test_cases",
                                     "total_test_cases",
+                                    "failed_cases",
+                                    "time_ms",
+                                    "memory_kb",
                                     "created_at")),
                     "练习记录缺少必需列，实际列：" + actual);
             // 用例本意（WithoutOwningScores）：这张表只存判题事实，不允许长出任何分数字段。

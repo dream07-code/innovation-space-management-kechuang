@@ -9,6 +9,7 @@ import io.github.dream07code.innovationspace.security.IdempotentResponse;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.vo.AssessmentProblemDetailVO;
 import io.github.dream07code.innovationspace.vo.JudgeRunVO;
+import io.github.dream07code.innovationspace.vo.PracticeAttemptDetailVO;
 import io.github.dream07code.innovationspace.vo.ProblemImportResultVO;
 import io.github.dream07code.innovationspace.vo.ProblemPracticeTestCaseSetVO;
 import io.github.dream07code.innovationspace.vo.ProblemTestCaseSetVO;
@@ -59,6 +60,9 @@ public interface AssessmentProblemService {
     ProblemPracticeTestCaseSetVO practiceTestCases(long id, SessionPrincipal actor);
 
     JudgeRunVO practiceRun(long id, ProblemRunRequest request, SessionPrincipal actor);
+
+    /** 单次练习记录详情（仅本人），给「批改报告 → 重做本题」回填代码用。 */
+    PracticeAttemptDetailVO practiceAttempt(long attemptId, SessionPrincipal actor);
 
     JudgeRunVO trialRun(long id, ProblemRunRequest request, SessionPrincipal actor);
 

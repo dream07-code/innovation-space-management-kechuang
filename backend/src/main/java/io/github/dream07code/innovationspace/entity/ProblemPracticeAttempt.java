@@ -36,6 +36,10 @@ public class ProblemPracticeAttempt implements Serializable {
     @TableField("verdict")
     private String verdict;
 
+    /** 安全错误分类（编译/运行错误摘要），没有时为 null */
+    @TableField("safe_error")
+    private String safeError;
+
     /** 通过的测试点数 */
     @TableField("passed_test_cases")
     private Integer passedTestCases;
@@ -43,6 +47,18 @@ public class ProblemPracticeAttempt implements Serializable {
     /** 测试点总数 */
     @TableField("total_test_cases")
     private Integer totalTestCases;
+
+    /** 最多 3 条失败用例的 JSON 快照（字段已截断）；历史记录为 null */
+    @TableField("failed_cases")
+    private String failedCases;
+
+    /** 判题耗时（毫秒） */
+    @TableField("time_ms")
+    private Integer timeMs;
+
+    /** 判题内存（KB） */
+    @TableField("memory_kb")
+    private Integer memoryKb;
 
     /** 创建时间（UTC） */
     @TableField("created_at")
@@ -96,6 +112,14 @@ public class ProblemPracticeAttempt implements Serializable {
         this.verdict = verdict;
     }
 
+    public String getSafeError() {
+        return safeError;
+    }
+
+    public void setSafeError(String safeError) {
+        this.safeError = safeError;
+    }
+
     public Integer getPassedTestCases() {
         return passedTestCases;
     }
@@ -110,6 +134,30 @@ public class ProblemPracticeAttempt implements Serializable {
 
     public void setTotalTestCases(Integer totalTestCases) {
         this.totalTestCases = totalTestCases;
+    }
+
+    public String getFailedCases() {
+        return failedCases;
+    }
+
+    public void setFailedCases(String failedCases) {
+        this.failedCases = failedCases;
+    }
+
+    public Integer getTimeMs() {
+        return timeMs;
+    }
+
+    public void setTimeMs(Integer timeMs) {
+        this.timeMs = timeMs;
+    }
+
+    public Integer getMemoryKb() {
+        return memoryKb;
+    }
+
+    public void setMemoryKb(Integer memoryKb) {
+        this.memoryKb = memoryKb;
     }
 
     public LocalDateTime getCreatedAt() {

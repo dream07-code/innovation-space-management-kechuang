@@ -54,8 +54,8 @@ public interface TutorRepository {
     /** 已发布成绩按考核汇总后的平均分（与成绩页同口径）；无已发布成绩时返回 null，不按 0 分算。 */
     Integer averagePublishedScore(long memberId);
 
-    /** 公开题库候选题，只含 id/标题/难度/标签。 */
-    List<CandidateProblem> publishedProblems(int limit);
+    /** 公开题库候选题（公共题 + 本人 AI 专属题），只含 id/标题/难度/标签。 */
+    List<CandidateProblem> publishedProblems(long memberId, int limit);
 
     /** 覆盖写入本人员像快照（一成员一行）。 */
     void saveProfile(LearningProfile profile);

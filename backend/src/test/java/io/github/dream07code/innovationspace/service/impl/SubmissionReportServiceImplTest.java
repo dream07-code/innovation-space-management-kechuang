@@ -3,20 +3,25 @@ package io.github.dream07code.innovationspace.service.impl;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.dream07code.innovationspace.ai.scoring.SubmissionReportAi;
+import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
 import io.github.dream07code.innovationspace.entity.Assessment;
+import io.github.dream07code.innovationspace.entity.AssessmentProblem;
 import io.github.dream07code.innovationspace.entity.AssessmentSubmissionCode;
 import io.github.dream07code.innovationspace.entity.OjTestCaseResult;
+import io.github.dream07code.innovationspace.entity.ProblemPracticeAttempt;
 import io.github.dream07code.innovationspace.mapper.AssessmentMapper;
 import io.github.dream07code.innovationspace.mapper.AssessmentProblemMapper;
 import io.github.dream07code.innovationspace.mapper.AssessmentSubmissionCodeMapper;
 import io.github.dream07code.innovationspace.mapper.OjTestCaseResultMapper;
+import io.github.dream07code.innovationspace.mapper.ProblemPracticeAttemptMapper;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
 import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;
@@ -45,6 +50,8 @@ class SubmissionReportServiceImplTest {
 
     private SubmissionReportAi ai;
     private SubmissionReportServiceImpl service;
+    private AssessmentProblemMapper problemRows;
+    private ProblemPracticeAttemptMapper practiceAttempts;
 
     @BeforeEach
     void setUp() {
@@ -59,15 +66,16 @@ class SubmissionReportServiceImplTest {
 
         var assessments = mock(AssessmentMapper.class);
         when(assessments.selectById(ASSESSMENT_ID)).thenReturn(assessment());
-        var problemRows = mock(AssessmentProblemMapper.class);
+        problemRows = mock(AssessmentProblemMapper.class);
         when(problemRows.selectNextProblemInAssessment(ASSESSMENT_ID, "EASY", PROBLEM_ID))
                 .thenReturn(new AssessmentProblemMapper.NextProblemRow(6002L, "三数最大值", "EASY"));
-        when(problemRows.selectNextProblemByDifficulty("EASY", PROBLEM_ID))
+        when(problemRows.selectNextProblemByDifficulty(eq("EASY"), eq(PROBLEM_ID), any()))
                 .thenReturn(new AssessmentProblemMapper.NextProblemRow(6003L, "全库同难度题", "EASY"));
         var codes = mock(AssessmentSubmissionCodeMapper.class);
         when(codes.selectById(SUBMISSION_ID)).thenReturn(code());
         var testCaseResults = mock(OjTestCaseResultMapper.class);
         when(testCaseResults.selectList(any())).thenReturn(List.of(failedCase()));
+        practiceAttempts = mock(ProblemPracticeAttemptMapper.class);
 
         var properties = new ScoringProperties();
         properties.setEnabled(true);
@@ -85,6 +93,7 @@ class SubmissionReportServiceImplTest {
                         problemRows,
                         codes,
                         testCaseResults,
+                        practiceAttempts,
                         ai,
                         properties,
                         Clock.fixed(Instant.parse("2026-11-09T00:00:00Z"), ZoneOffset.UTC));
@@ -134,9 +143,104 @@ class SubmissionReportServiceImplTest {
         assertNotNull(recommendation.get("problem"));
     }
 
+    @Test
+    void practiceReportUsesOwnSnapshotAndDoesNotShareCacheWithSubmission() {
+        when(practiceAttempts.selectById(SUBMISSION_ID)).thenReturn(practiceAttempt());
+        when(problemRows.selectById(PROBLEM_ID)).thenReturn(problemRow());
+        when(ai.analyze(any()))
+                .thenReturn(
+                        new SubmissionReportAi.Analysis("提交报告结论", List.of("建议一"), "mimo"),
+                        new SubmissionReportAi.Analysis("练习报告结论", List.of("检查边界"), "mimo"));
+
+        // 提交 id 与练习 id 数值相同：两份报告的 AI 结论不能互相串用。
+        var submissionReport = service.report(SUBMISSION_ID, ACTOR);
+        var practiceReport = service.practiceReport(SUBMISSION_ID, ACTOR);
+
+        verify(ai, times(2)).analyze(any());
+        assertEquals("SUBMISSION", submissionReport.get("source"));
+        assertEquals("PRACTICE", practiceReport.get("source"));
+        assertEquals("练习报告结论", ai(practiceReport).get("cause"));
+        assertEquals(false, ai(practiceReport).get("cached"));
+
+        @SuppressWarnings("unchecked")
+        var judge = (Map<String, Object>) practiceReport.get("judge");
+        assertEquals("WRONG_ANSWER", judge.get("verdict"));
+        assertEquals(1, judge.get("passedTestCases"));
+        assertEquals(2, judge.get("totalTestCases"));
+        @SuppressWarnings("unchecked")
+        var failedCases = (List<SubmissionReportAi.FailedCase>) judge.get("failedCases");
+        assertEquals(1, failedCases.size());
+        assertEquals("2 3", failedCases.getFirst().input());
+        assertEquals("-1", failedCases.getFirst().actualOutput());
+
+        @SuppressWarnings("unchecked")
+        var submission = (Map<String, Object>) practiceReport.get("submission");
+        assertEquals("JUDGED", submission.get("status"));
+        assertNull(submission.get("assessmentTitle"));
+        @SuppressWarnings("unchecked")
+        var recommendation = (Map<String, Object>) practiceReport.get("recommendation");
+        assertEquals("SAME_DIFFICULTY", recommendation.get("rule"));
+        // 练习推荐带当前学生 id 过滤，只推本人可见的公开题
+        verify(problemRows)
+                .selectNextProblemByDifficulty(eq("EASY"), eq(PROBLEM_ID), eq(ACTOR.memberId()));
+        assertEquals(List.of(), practiceReport.get("paperQuestions"));
+
+        // 同一份练习第二次读取命中练习自己的缓存
+        when(ai.analyze(any())).thenReturn(new SubmissionReportAi.Analysis("不应再调", List.of(), "mimo"));
+        var cached = service.practiceReport(SUBMISSION_ID, ACTOR);
+        verify(ai, times(2)).analyze(any());
+        assertEquals(true, ai(cached).get("cached"));
+        assertEquals("练习报告结论", ai(cached).get("cause"));
+    }
+
+    @Test
+    void practiceReportHidesOtherStudentsAttemptsAndRejectsStaff() {
+        var someoneElse = practiceAttempt();
+        someoneElse.setMemberId(999L);
+        when(practiceAttempts.selectById(SUBMISSION_ID)).thenReturn(someoneElse);
+        var hidden = assertThrows(ApiException.class, () -> service.practiceReport(SUBMISSION_ID, ACTOR));
+        assertEquals(404, hidden.status());
+
+        var admin = new SessionPrincipal(2L, null, "COLLEGE_ADMIN", List.of(), false, 1L, 2L);
+        var forbidden = assertThrows(ApiException.class, () -> service.practiceReport(SUBMISSION_ID, admin));
+        assertEquals(403, forbidden.status());
+    }
+
     @SuppressWarnings("unchecked")
     private static Map<String, Object> ai(Map<String, Object> body) {
         return (Map<String, Object>) body.get("ai");
+    }
+
+    private static ProblemPracticeAttempt practiceAttempt() {
+        var row = new ProblemPracticeAttempt();
+        row.setId(SUBMISSION_ID);
+        row.setProblemId(PROBLEM_ID);
+        row.setMemberId(ACTOR.memberId());
+        row.setLanguage("python");
+        row.setCode("a,b=map(int,input().split())\nprint(a-b)");
+        row.setVerdict("WRONG_ANSWER");
+        row.setPassedTestCases(1);
+        row.setTotalTestCases(2);
+        row.setTimeMs(43);
+        row.setMemoryKb(10240);
+        row.setFailedCases(
+                "[{\"position\":2,\"verdict\":\"WRONG_ANSWER\",\"input\":\"2 3\",\"actualOutput\":\"-1\",\"expectedOutput\":\"5\"}]");
+        row.setCreatedAt(java.time.LocalDateTime.of(2026, 11, 8, 12, 10, 0));
+        return row;
+    }
+
+    private static AssessmentProblem problemRow() {
+        var row = new AssessmentProblem();
+        row.setId(PROBLEM_ID);
+        row.setTitle("两数之和");
+        row.setDifficulty("EASY");
+        row.setSummary("求和");
+        row.setDescription("读入两个整数，输出它们的和。");
+        row.setInputFormat("两个整数");
+        row.setOutputFormat("一个整数");
+        row.setTags("[\"基础\"]");
+        row.setTimeLimitMs(2000);
+        return row;
     }
 
     private static Assessment assessment() {

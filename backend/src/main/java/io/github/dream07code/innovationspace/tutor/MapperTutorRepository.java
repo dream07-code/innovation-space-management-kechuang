@@ -187,9 +187,9 @@ public class MapperTutorRepository implements TutorRepository {
     }
 
     @Override
-    public List<CandidateProblem> publishedProblems(int limit) {
+    public List<CandidateProblem> publishedProblems(long memberId, int limit) {
         var out = new ArrayList<CandidateProblem>();
-        for (var row : profiles.selectPublishedProblems(limit)) {
+        for (var row : profiles.selectPublishedProblems(memberId, limit)) {
             out.add(new CandidateProblem(row.id(), row.title(), row.difficulty(), tags(row.tags())));
         }
         return out;

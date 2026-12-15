@@ -38,8 +38,9 @@ public interface TutorLearningProfileMapper extends BaseMapper<TutorLearningProf
     Integer selectAveragePublishedScore(
             @Param("memberId") long memberId, @Param("memberId2") long memberId2);
 
-    /** 公开题库候选题（仅 id/标题/难度/标签），按 id 升序取前 limit 个。 */
-    List<CandidateRow> selectPublishedProblems(@Param("limit") int limit);
+    /** 本人可见的公开题库候选题（公共题 + 本人 AI 专属题），按 id 升序取前 limit 个。 */
+    List<CandidateRow> selectPublishedProblems(
+            @Param("memberId") long memberId, @Param("limit") int limit);
 
     /** 覆盖写入本人画像快照（member_id 唯一键，ON DUPLICATE KEY UPDATE 原位覆盖）。 */
     int upsertProfile(

@@ -85,3 +85,17 @@ describe('AI 出题 API', () => {
     expect(mockedGet).toHaveBeenLastCalledWith('/api/v1/assessment-problems', { params: {} })
   })
 })
+
+describe('练习批改报告 API', () => {
+  it('练习报告与练习详情走 practice-attempts 路径，报告单独放宽超时', async () => {
+    const api = await import('@/api/modules/oj')
+
+    await api.getPracticeReport('7101')
+    expect(mockedGet).toHaveBeenLastCalledWith('/api/v1/practice-attempts/7101/report', {
+      timeout: 60_000,
+    })
+
+    await api.getPracticeAttempt('7101')
+    expect(mockedGet).toHaveBeenLastCalledWith('/api/v1/practice-attempts/7101')
+  })
+})

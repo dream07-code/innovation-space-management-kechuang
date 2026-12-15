@@ -243,6 +243,13 @@ export const routes: RouteRecordRaw[] = [
         meta: { title: 'AI 批改报告' },
       },
       {
+        // 题库练习的批改报告：仅学生本人，别人的练习记录后端返回 404（与不存在一致）。
+        path: 'practice-attempts/:attemptId/report',
+        name: 'oj-practice-report',
+        component: () => import('@/views/oj/SubmissionReportView.vue'),
+        meta: { roles: ['STUDENT'], title: 'AI 批改报告' },
+      },
+      {
         path: 'quiz-bank',
         name: 'oj-quiz-bank',
         component: () => import('@/views/oj/QuizQuestionListView.vue'),

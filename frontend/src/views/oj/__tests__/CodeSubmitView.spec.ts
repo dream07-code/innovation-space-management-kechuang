@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import CodeSubmitView from '@/views/oj/CodeSubmitView.vue'
 
+const routerPush = vi.hoisted(() => vi.fn<(route: unknown) => void>())
 const mocks = vi.hoisted(() => ({
   getAssessmentProblem: vi.fn<(id: string) => Promise<unknown>>(),
   getAssessment: vi.fn<(id: string) => Promise<unknown>>(),
@@ -13,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   getAssessmentSubmission: vi.fn<(id: string) => Promise<unknown>>(),
   getPracticeTestCases: vi.fn<(id: string) => Promise<unknown>>(),
   getMistakeLastCode: vi.fn<(id: string) => Promise<unknown>>(),
+  getPracticeAttempt: vi.fn<(id: string) => Promise<unknown>>(),
   runPractice: vi.fn<(id: string, payload: unknown, key: string) => Promise<unknown>>(),
   runTrial: vi.fn<(id: string, payload: unknown) => Promise<unknown>>(),
   createAssessmentSubmission: vi.fn<(id: string, payload: unknown, key: string) => Promise<unknown>>(),
@@ -53,6 +55,7 @@ vi.mock('@/api/modules/oj', () => ({
   getAssessmentSubmission: mocks.getAssessmentSubmission,
   getPracticeTestCases: mocks.getPracticeTestCases,
   getMistakeLastCode: mocks.getMistakeLastCode,
+  getPracticeAttempt: mocks.getPracticeAttempt,
   runPractice: mocks.runPractice,
   runTrial: mocks.runTrial,
   createAssessmentSubmission: mocks.createAssessmentSubmission,
@@ -67,10 +70,12 @@ beforeEach(() => {
   mocks.getAssessmentSubmissionCode.mockReset()
   mocks.getAssessmentSubmission.mockReset()
   mocks.getMistakeLastCode.mockReset()
+  mocks.getPracticeAttempt.mockReset()
+  routerPush.mockReset()
 })
 vi.mock('vue-router', () => ({
   useRoute: () => ({ params: routeParams, query: routeQuery }),
-  useRouter: () => ({ back: () => undefined, push: vi.fn<(route: unknown) => void>() }),
+  useRouter: () => ({ back: () => undefined, push: routerPush }),
 }))
 
 describe('CodeSubmitView 练习模式', () => {
@@ -165,6 +170,106 @@ describe('CodeSubmitView 练习模式', () => {
     expect(wrapper.text()).toContain('练习运行结果')
     expect(wrapper.text()).toContain('P')
     expect(wrapper.text()).toContain('1 / 1')
+    // 没有留痕 attemptId（试运行退化或写入失败）时不给批改报告入口
+    expect(wrapper.find('[data-test="practice-report"]').exists()).toBe(false)
+  })
+
+  it('练习判题带回 attemptId 时显示批改报告入口并跳到该次练习报告页', async () => {
+    mocks.getAssessmentProblem.mockResolvedValue({
+      id: '9101',
+      title: '练习题',
+      summary: '摘要',
+      description: '题面',
+      inputFormat: '输入',
+      outputFormat: '输出',
+      examples: [],
+      difficulty: 'EASY',
+      tags: [],
+      timeLimitMs: 1000,
+      memoryLimitKb: 65536,
+      allowedLanguages: ['python'],
+      status: 'PUBLISHED',
+      version: 1,
+      createdAt: '2026-10-14T00:00:00+08:00',
+      updatedAt: '2026-10-14T00:00:00+08:00',
+    })
+    mocks.getPracticeTestCases.mockResolvedValue({
+      practiceTestCases: [{ position: 1, input: 'practice-input', expectedOutput: 'P' }],
+    })
+    mocks.runPractice.mockResolvedValue({
+      verdict: 'WRONG_ANSWER',
+      passedTestCases: 0,
+      totalTestCases: 1,
+      timeMs: 12,
+      memoryKb: 1024,
+      safeError: null,
+      attemptId: '7101',
+      testCaseResults: [{
+        position: 1,
+        input: 'practice-input',
+        expectedOutput: 'P',
+        actualOutput: 'X',
+        verdict: 'WRONG_ANSWER',
+        timeMs: 12,
+        memoryKb: 1024,
+        safeError: null,
+      }],
+    })
+
+    const wrapper = mount(CodeSubmitView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    await wrapper.find('textarea').setValue('print(1)')
+    await wrapper.get('[data-test="practice-run"]').trigger('click')
+    await flushPromises()
+
+    await wrapper.get('[data-test="practice-report"]').trigger('click')
+    expect(routerPush).toHaveBeenCalledWith({
+      name: 'oj-practice-report',
+      params: { attemptId: '7101' },
+    })
+  })
+
+  it('练习批改报告「重做本题」按练习记录回填当时提交的代码', async () => {
+    routeQuery = { restorePractice: '7101' }
+    mocks.getAssessmentProblem.mockResolvedValue({
+      id: '9101',
+      title: '统计质数个数',
+      summary: '摘要',
+      description: '题面',
+      inputFormat: '输入',
+      outputFormat: '输出',
+      examples: [],
+      difficulty: 'MEDIUM',
+      tags: ['数学'],
+      timeLimitMs: 1000,
+      memoryLimitKb: 65536,
+      allowedLanguages: ['python'],
+      status: 'PUBLISHED',
+      version: 1,
+      createdAt: '2026-10-14T00:00:00+08:00',
+      updatedAt: '2026-10-14T00:00:00+08:00',
+    })
+    mocks.getPracticeTestCases.mockResolvedValue({ practiceTestCases: [] })
+    mocks.getPracticeAttempt.mockResolvedValue({
+      id: '7101',
+      problemId: '9101',
+      language: 'python',
+      code: 'def count(n):\n    return 1',
+      verdict: 'WRONG_ANSWER',
+      passedTestCases: 0,
+      totalTestCases: 1,
+      createdAt: '2026-11-08T20:10:00+08:00',
+    })
+
+    const wrapper = mount(CodeSubmitView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    expect(mocks.getPracticeAttempt).toHaveBeenCalledWith('7101')
+    expect((wrapper.get('[data-test="code-editor"]').element as HTMLTextAreaElement).value).toBe(
+      'def count(n):\n    return 1',
+    )
+    expect(wrapper.find('[data-test="restored-notice"]').exists()).toBe(true)
   })
 })
 

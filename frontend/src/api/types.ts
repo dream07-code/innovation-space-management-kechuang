@@ -177,6 +177,8 @@ export type CreateOjPracticeRunRequest = Schemas['CreateOjPracticeRunRequest']
 export type OjPracticeTestCaseResult = Schemas['OjPracticeTestCaseResult']
 export type OjPracticeRunResult = Schemas['OjPracticeRunResult']
 export type OjPracticeRunResponse = Schemas['OjPracticeRunResponse']
+/** 单次练习记录详情（仅本人）：批改报告「重做本题」按练习记录 id 回填代码。 */
+export type PracticeAttemptDetail = Schemas['PracticeAttemptDetailResponse']['data']
 export type UpdateAssessmentProblemRequest = Schemas['UpdateAssessmentProblemRequest']
 export type CreateAssessmentSubmissionRequest = Schemas['CreateAssessmentSubmissionRequest']
 export type AssessmentSubmissionCode =

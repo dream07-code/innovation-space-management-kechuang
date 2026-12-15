@@ -7,7 +7,7 @@
  */
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { CaretRight, RefreshLeft, Upload } from '@element-plus/icons-vue'
+import { CaretRight, MagicStick, RefreshLeft, Upload } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import CodeEditor from '@/components/CodeEditor.vue'
@@ -19,6 +19,7 @@ import {
   getAssessmentSubmission,
   getAssessmentSubmissionCode,
   getMistakeLastCode,
+  getPracticeAttempt,
   getPracticeTestCases,
   listAssessmentSubmissions,
   runPractice,
@@ -47,6 +48,10 @@ const problemId = computed(() => route.params.problemId as string)
 /** 报告页「重做本题」带来的提交 id：指定回填这一份，而不是该题最近一次。 */
 const restoreSubmissionId = computed(() =>
   typeof route.query?.restore === 'string' ? route.query.restore : '',
+)
+/** 练习批改报告「重做本题」带来的练习记录 id：练习没有提交号，按练习记录回填。 */
+const restorePracticeId = computed(() =>
+  typeof route.query?.restorePractice === 'string' ? route.query.restorePractice : '',
 )
 /** 错题本点「重做」进来：回填上次做错的代码。 */
 const retryMode = computed(() => route.query?.retry === '1')
@@ -139,6 +144,28 @@ async function restoreCode(submissionId: string): Promise<boolean> {
 }
 
 /**
+ * 练习批改报告「重做本题」：按练习记录 id 回填当时提交的语言与代码。
+ *
+ * 只认归属当前题目的练习记录，语言不在本题允许范围内或记录无代码时保持起始框架。
+ */
+async function restorePracticeAttempt(attemptId: string): Promise<boolean> {
+  try {
+    const attempt = await getPracticeAttempt(attemptId)
+    if (attempt.problemId !== problemId.value) return false
+    const savedLanguage = attempt.language as AssessmentLanguage
+    if (!allowedLanguages.value.includes(savedLanguage)) return false
+    if (!attempt.code.trim()) return false
+    language.value = savedLanguage
+    code.value = attempt.code
+    codeByLanguage.value[savedLanguage] = attempt.code
+    restoredPrevious.value = true
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * 错题本「重做」：按题目取上次做错时提交的代码。
  *
  * 服务端只按题目返回最近一次做错记录（正式提交优先读提交代码，练习读练习记录），
@@ -186,6 +213,10 @@ async function load(): Promise<void> {
     // 从批改报告点「重做本题」进来：回填那一份提交的代码。
     if (!restored && restoreSubmissionId.value) {
       restored = await restoreCode(restoreSubmissionId.value)
+    }
+    // 从练习批改报告点「重做本题」进来：按练习记录 id 回填那一份练习的代码。
+    if (!restored && restorePracticeId.value) {
+      restored = await restorePracticeAttempt(restorePracticeId.value)
     }
     // 考核做题页：回填本人对该题最近一次提交的代码（语言跟随那次提交），
     // 让学生返回检查客观题后再进来能继续写。无提交或代码缺失时保持起始框架。
@@ -270,6 +301,13 @@ async function run(): Promise<void> {
   } finally {
     runningPractice.value = false
   }
+}
+
+/** 练习判完带 attemptId：进这一份练习的 AI 批改报告页（错因解析、建议与推荐下一题）。 */
+function openPracticeReport(): void {
+  const attemptId = practiceResult.value?.attemptId
+  if (!attemptId) return
+  void router.push({ name: 'oj-practice-report', params: { attemptId } })
 }
 
 /**
@@ -615,6 +653,18 @@ onBeforeUnmount(() => viewportQuery?.removeEventListener?.('change', syncViewpor
             <p v-if="!isPractice && trialResult" class="run-hint">
               每次从正式考核测试点中随机抽取 1 个，只用于自查；其余测试点仍然隐藏，每分钟最多 10 次。
             </p>
+            <div v-if="isPractice && practiceResult?.attemptId" class="practice-report-row">
+              <el-button
+                type="primary"
+                plain
+                :icon="MagicStick"
+                data-test="practice-report"
+                @click="openPracticeReport"
+              >
+                查看 AI 批改报告
+              </el-button>
+              <span class="run-hint">错因解析、改进建议与推荐下一题</span>
+            </div>
           </template>
           <template v-else-if="formalSubmission">
             <el-descriptions :column="3" border>
@@ -884,5 +934,13 @@ onBeforeUnmount(() => viewportQuery?.removeEventListener?.('change', syncViewpor
 
 .restored-notice {
   margin-bottom: 12px;
+}
+
+.practice-report-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
 }
 </style>
