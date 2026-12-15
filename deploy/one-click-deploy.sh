@@ -122,27 +122,16 @@ judge0_token() {
   grep '^AUTHN_TOKEN=' "$JUDGE0_CONF" | cut -d= -f2
 }
 
-# 把后端接入 judge0-link 外部网络；仅管理带标记的自动生成文件。
-write_backend_override() {
-  cat > "$OVERRIDE_FILE" <<OVERRIDE
-$OVERRIDE_MARKER
-services:
-  backend:
-    networks:
-      - default
-      - judge0-link
-
-networks:
-  judge0-link:
-    external: true
-    name: judge0-link
-OVERRIDE
+# 判题网络由主 docker-compose.yml 直接声明为 external，这里保证它先存在。
+ensure_judge0_network() {
+  docker network create judge0-link >/dev/null 2>&1 || true
 }
 
+# 旧版本由脚本生成 override 接入 judge0-link；现在主 compose 已内置，清理旧文件避免双份来源。
 remove_generated_override() {
   if [[ -f "$OVERRIDE_FILE" ]] && [[ "$(head -n1 "$OVERRIDE_FILE")" == "$OVERRIDE_MARKER" ]]; then
     rm -f "$OVERRIDE_FILE"
-    echo "ENABLE_JUDGE0=false：已移除自动生成的 $OVERRIDE_FILE"
+    echo "已移除旧版自动生成的 $OVERRIDE_FILE（judge0-link 已内置到 docker-compose.yml）"
   fi
   rebuild_compose_files
 }
@@ -150,9 +139,8 @@ remove_generated_override() {
 # 部署本机 Judge0 栈并把判题配置接线到业务后端（覆盖 .env 中的 OJ_* 判题项）。
 setup_judge0() {
   ensure_judge0_conf
-  docker network create judge0-link >/dev/null 2>&1 || true
-  write_backend_override
-  rebuild_compose_files
+  ensure_judge0_network
+  remove_generated_override
 
   echo "启动 Judge0 判题栈（首次启动含建库与语言种子，约 1 分钟）..."
   judge0_compose up -d
@@ -178,8 +166,7 @@ setup_judge0() {
 if [[ "$MODE" == "check" ]]; then
   if [[ "$ENABLE_JUDGE0" == "true" ]]; then
     ensure_judge0_conf
-    write_backend_override
-    rebuild_compose_files
+    remove_generated_override
     judge0_compose config -q
   else
     remove_generated_override
@@ -199,6 +186,7 @@ if [[ "$MODE" == "down" ]]; then
   exit 0
 fi
 
+ensure_judge0_network
 if [[ "$ENABLE_JUDGE0" == "true" ]]; then
   setup_judge0
 else

@@ -53,6 +53,10 @@ services:
       REPORT_IMAGE_DIR: /data/uploads
     volumes:
       - uploads:/data/uploads
+    networks:
+      - default
+      # 判题机独立 compose 项目所在网络；固定写入主配置，避免依赖本地 override 漏接线。
+      - judge0-link
     depends_on:
       db:
         condition: service_healthy
@@ -72,6 +76,11 @@ services:
     depends_on:
       - backend
     restart: unless-stopped
+
+networks:
+  judge0-link:
+    external: true
+    name: judge0-link
 
 volumes:
   mysql-data:

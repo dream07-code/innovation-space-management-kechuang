@@ -38,7 +38,7 @@ chmod 600 deploy/.env
 
 `REPORT_POINTS_POLICY_STATUS` 默认为 `READY`（交日报/周报立即计分）。学院尚未确认 1–3 分规则时，改为 `PENDING_CONFIRMATION` 可拦截正式提交。
 
-`ENABLE_JUDGE0` 默认为 `true`：一键脚本会自动部署本机 Judge0 判题栈（生成含随机密钥的 `judge0.conf`、创建 `judge0-link` 网络、生成 `docker-compose.override.yml` 把后端接入判题网络）并覆盖 `OJ_PROVIDER=judge0` 等判题配置，无需任何手工接线。设为 `false` 则按 `.env` 的 `OJ_PROVIDER` 自行配置。
+`ENABLE_JUDGE0` 默认为 `true`：一键脚本会自动部署本机 Judge0 判题栈（生成含随机密钥的 `judge0.conf`、创建 `judge0-link` 网络并启动判题栈）并覆盖 `OJ_PROVIDER=judge0` 等判题配置。业务后端接入 `judge0-link` 已直接写在 `deploy/docker-compose.yml` 中，不再依赖本地 `docker-compose.override.yml`。设为 `false` 则按 `.env` 的 `OJ_PROVIDER` 自行配置。
 
 ## 4. 初始化数据库和管理员
 
@@ -77,7 +77,7 @@ chmod 600 deploy/.env
 脚本默认执行：
 
 1. 校验 Docker、Docker Compose、环境文件；
-2. `ENABLE_JUDGE0=true` 时：生成 Judge0 配置与密钥、创建判题网络、启动 Judge0 栈、等待 `/about` 健康并自动接线 `OJ_PROVIDER=judge0`；
+2. `ENABLE_JUDGE0=true` 时：生成 Judge0 配置与密钥、创建判题网络、启动 Judge0 栈、等待 `/about` 健康并自动接线 `OJ_PROVIDER=judge0`（后端在 `deploy/docker-compose.yml` 中固定接入 `judge0-link`）；
 3. 构建后端和前端镜像；
 4. 启动 MySQL、后端、前端；
 5. 等待 `/actuator/health`；

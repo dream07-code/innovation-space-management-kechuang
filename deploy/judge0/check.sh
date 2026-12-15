@@ -41,6 +41,23 @@ if [[ "$about_code" != "200" ]]; then
 fi
 echo "   ✓ /about 可访问"
 
+# 后端若在容器中运行，必须与 Judge0 server 同在 judge0-link，否则解析不了主机名 judge0。
+ROOT=$(cd "$DIR/../.." && pwd)
+backend_id=""
+if command -v docker >/dev/null 2>&1 && [[ -f "$ROOT/deploy/docker-compose.yml" ]]; then
+  backend_id=$(cd "$ROOT/deploy" && docker compose --env-file "$ROOT/deploy/.env" ps -q backend 2>/dev/null | head -1 || true)
+fi
+if [[ -n "$backend_id" ]]; then
+  backend_nets=$(docker inspect -f '{{range $k,$v := .NetworkSettings.Networks}}{{$k}} {{end}}' "$backend_id" 2>/dev/null || true)
+  if [[ " $backend_nets " != *" judge0-link "* ]]; then
+    echo "   ✗ 业务后端容器未接入 judge0-link（当前网络: ${backend_nets:-未知}）"
+    echo "   后果: 后端访问 http://judge0:2358 会报 ConnectException / 解析失败"
+    echo "   修复: 在仓库根目录执行 ./deploy/one-click-deploy.sh（会按 deploy/docker-compose.yml 重建后端并接入 judge0-link）"
+    exit 2
+  fi
+  echo "   ✓ 业务后端已接入 judge0-link"
+fi
+
 b64() { printf '%s' "$1" | base64 | tr -d '\n'; }
 
 # submit <language_id> <source> <expected_output> <rlimit:true|false> <memory_kb>

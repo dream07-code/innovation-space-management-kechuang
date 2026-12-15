@@ -17,7 +17,7 @@
 ## 首次部署
 
 推荐直接使用仓库根目录的一键脚本（`ENABLE_JUDGE0=true` 时自动完成下方全部步骤：
-生成 `judge0.conf` 密钥、创建网络、启动本栈、生成应用侧 override 并接线判题配置）：
+生成 `judge0.conf` 密钥、创建网络、启动本栈并接线判题配置）：
 
 ```bash
 cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
@@ -30,7 +30,7 @@ cp deploy/.env.example deploy/.env && chmod 600 deploy/.env
 ```bash
 cd deploy/judge0
 
-# 1. 业务网络（应用侧 docker-compose.override.yml 会引用它）
+# 1. 业务网络（deploy/docker-compose.yml 已把后端固定接入它）
 docker network create judge0-link 2>/dev/null || true
 
 # 2. 生成配置（含密钥，已被 .gitignore 忽略）
@@ -93,7 +93,7 @@ OJ_REQUEST_TIMEOUT_MS=120000
 `OJ_REQUEST_TIMEOUT_MS` 默认 30s。低配机器在负载高时单次判题可能超过 30s
 （实测曾有 37s），超时会被记为 `INTERNAL_ERROR`，因此建议调到 60000–120000。
 
-`deploy/docker-compose.override.yml`（本地环境文件，未纳入仓库）需要把后端接入 `judge0-link`：
+`deploy/docker-compose.yml` 已将后端固定接入外部网络 `judge0-link`：
 
 ```yaml
 services:
@@ -108,6 +108,9 @@ networks:
     name: judge0-link
 ```
 
+因此 `docker compose up -d backend` 后，后端可通过 `http://judge0:2358` 访问判题 API。
+旧版本脚本生成的 `deploy/docker-compose.override.yml` 已不再需要，一键脚本会自动清理带标记的旧文件。
+
 ## 排障：提交后显示“内部错误”
 
 页面出现 `内部错误`、通过用例 `0/N`、资源 `0 ms / 0 MB`，说明 Judge0 没有真正执行代码，按顺序排查：
@@ -119,8 +122,10 @@ networks:
    ```
 
 2. `/about` 不通：容器未启动，或业务后端没接入 `judge0-link`。可用
-   `docker network inspect judge0-link` 确认后端容器在列表中；缺失时按上文“应用侧配置”补
-   `docker-compose.override.yml` 并重建后端。
+   `docker network inspect judge0-link` 确认后端容器在列表中；缺失时确认
+   `deploy/docker-compose.yml` 已包含上面的网络配置，再执行
+   `docker compose --env-file deploy/.env up -d --force-recreate backend`
+   （或直接运行 `./deploy/one-click-deploy.sh` 重新接线并注入 `OJ_API_TOKEN`）。
 3. HTTP 401：`judge0.conf` 的 `AUTHN_TOKEN` 与 `deploy/.env` 的 `OJ_API_TOKEN` 不一致。
    修改后必须 `docker compose up -d backend` 让容器读到新值。
 4. HTTP 422 且错误里出现 `enable_per_process_and_thread_time_limit`：judge0 未允许逐进程
