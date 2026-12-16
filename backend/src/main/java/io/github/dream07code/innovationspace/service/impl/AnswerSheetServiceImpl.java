@@ -31,6 +31,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -198,9 +199,7 @@ public class AnswerSheetServiceImpl implements AnswerSheetService {
             throw bad();
         }
         if ("STUDENT".equals(actor.role())) {
-            // 保留旧实现的 boxed !=（引用比较）口径：成员 id ≤127 时命中 Long 缓存可用，
-            // 更大 id 会 404；语义级一致优先，修掉需要先和前端对齐。
-            if (memberId == null || memberId != actor.memberId()) {
+            if (!Objects.equals(memberId, actor.memberId())) {
                 throw new ApiException(404, ErrorCode.NOT_FOUND);
             }
             // 学生查自己：沿用 mySheet 的揭示口径。

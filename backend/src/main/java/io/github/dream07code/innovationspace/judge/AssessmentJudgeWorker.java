@@ -25,7 +25,9 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
@@ -62,6 +64,8 @@ public class AssessmentJudgeWorker {
     private final AssessmentEvaluationService evaluations;
     private final TransactionTemplate tx;
     private final ThreadPoolExecutor executor;
+    /** 已提交到当前进程判题执行器、尚未结束的提交，避免恢复扫描重复入队。 */
+    private final Set<Long> inFlight = ConcurrentHashMap.newKeySet();
 
     public AssessmentJudgeWorker(
             AssessmentSubmissionMapper submissions,
@@ -99,12 +103,66 @@ public class AssessmentJudgeWorker {
                         new ThreadPoolExecutor.AbortPolicy());
     }
 
+    /**
+     * 将提交交给有界判题线程池。
+     *
+     * <p>队列满时不再把提交直接标成失败：提交已持久化为 RECEIVED，保留在库里等
+     * {@link #recoverPending()} 在容量释放后继续消费，进程重启也不会丢失。
+     */
     public void enqueue(long submissionId) {
-        try {
-            executor.execute(() -> judge(submissionId));
-        } catch (RejectedExecutionException error) {
-            markFailed(submissionId);
+        tryEnqueue(submissionId);
+    }
+
+    private boolean tryEnqueue(long submissionId) {
+        if (!inFlight.add(submissionId)) {
+            return false;
         }
+        try {
+            executor.execute(
+                    () -> {
+                        try {
+                            judge(submissionId);
+                        } catch (RuntimeException error) {
+                            log.warn(
+                                    "Submission {} judge task failed, leaving it for recovery: {}",
+                                    submissionId,
+                                    error.getClass().getSimpleName());
+                        } finally {
+                            inFlight.remove(submissionId);
+                        }
+                    });
+            return true;
+        } catch (RejectedExecutionException error) {
+            inFlight.remove(submissionId);
+            log.warn(
+                    "Judge queue is full; submission {} remains RECEIVED for recovery",
+                    submissionId);
+            return false;
+        }
+    }
+
+    /**
+     * 扫描数据库中尚未完成判题的提交（RECEIVED / JUDGING）并补入队列。
+     *
+     * <p>启动后立即调用一次，此后由调度任务周期性调用：既兜住进程重启时内存队列里
+     * 尚未执行的提交，也兜住队列满时被暂时拒绝的提交。
+     */
+    public int recoverPending() {
+        var pending =
+                submissions.selectList(
+                        Wrappers.<AssessmentSubmission>lambdaQuery()
+                                .select(AssessmentSubmission::getId)
+                                .in(AssessmentSubmission::getStatus, "RECEIVED", "JUDGING")
+                                .orderByAsc(AssessmentSubmission::getSubmittedAt)
+                                .orderByAsc(AssessmentSubmission::getId)
+                                .last("LIMIT 500"));
+        int enqueued = 0;
+        for (var row : pending) {
+            if (row.getId() != null && tryEnqueue(row.getId())) {
+                enqueued++;
+            }
+        }
+        return enqueued;
     }
 
     private void judge(long submissionId) {
@@ -312,40 +370,6 @@ public class AssessmentJudgeWorker {
             return null;
         }
         return value.length() <= 2000 ? value : value.substring(0, 2000);
-    }
-
-    private void markFailed(long submissionId) {
-        LocalDateTime now = nowUtc();
-        List<OjSubmission.TestCase> testCases = loadAssessmentTestCasesForSubmission(submissionId);
-        tx.execute(
-                status -> {
-                    submissions.update(
-                            null,
-                            Wrappers.<AssessmentSubmission>lambdaUpdate()
-                                    .set(AssessmentSubmission::getStatus, "FAILED")
-                                    .set(AssessmentSubmission::getUpdatedAt, now)
-                                    .setSql("version = version + 1")
-                                    .eq(AssessmentSubmission::getId, submissionId));
-                    judgeResults.upsertJudgeResult(
-                            submissionId,
-                            "INTERNAL_ERROR",
-                            0,
-                            testCases.size(),
-                            0,
-                            0,
-                            "synthetic judge queue unavailable",
-                            now);
-                    results.upsertUnavailableResult(submissionId, testCases.size(), now);
-                    persistTestCaseResults(submissionId, unavailableResults(testCases), testCases, now);
-                    audit(
-                            submissionId,
-                            "OJ_JUDGE_FAILED",
-                            "Submission judge unavailable",
-                            "FAILED",
-                            "INTERNAL_ERROR",
-                            now);
-                    return null;
-                });
     }
 
     public OjJudgeResult practice(long problemId, String language, String code) {

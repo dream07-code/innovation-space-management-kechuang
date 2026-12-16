@@ -24,6 +24,7 @@ import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.stereotype.Service;
 
@@ -171,7 +172,7 @@ public class PointLedgerServiceImpl implements PointLedgerService {
             }
             return principal.memberId();
         }
-        if (principal.memberId() != null && principal.memberId() == requested) {
+        if (principal.memberId() != null && Objects.equals(principal.memberId(), requested)) {
             return requested;
         }
         if ("COLLEGE_ADMIN".equals(principal.role())) {

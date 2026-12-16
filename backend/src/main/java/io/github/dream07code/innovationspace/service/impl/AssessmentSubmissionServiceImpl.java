@@ -25,6 +25,7 @@ import io.github.dream07code.innovationspace.mapper.MemberMapper;
 import io.github.dream07code.innovationspace.mapper.OjTestCaseResultMapper;
 import io.github.dream07code.innovationspace.security.IdempotencyService;
 import io.github.dream07code.innovationspace.security.IdempotentResponse;
+import io.github.dream07code.innovationspace.security.RateLimitService;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentSubmissionService;
 import java.security.MessageDigest;
@@ -56,6 +57,8 @@ public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionServ
             Set.of("java", "python", "cpp", "javascript", "go", "rust");
     private static final Set<String> STATUSES =
             Set.of("RECEIVED", "JUDGING", "JUDGED", "FAILED", "NEEDS_REVIEW");
+    /** 正式提交每人每场考核每分钟最多 10 次，防止无上限刷提交把判题队列打满。 */
+    private static final int SUBMISSIONS_PER_MINUTE = 10;
 
     private final AssessmentSubmissionMapper submissions;
     private final AssessmentSubmissionCodeMapper codes;
@@ -68,6 +71,7 @@ public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionServ
     private final IdempotencyService idem;
     private final Clock clock;
     private final AssessmentJudgeWorker judgeWorker;
+    private final RateLimitService rateLimit;
     private final JsonMapper json = JsonMapper.builder().build();
 
     public AssessmentSubmissionServiceImpl(
@@ -81,7 +85,8 @@ public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionServ
             OjTestCaseResultMapper testCaseResults,
             IdempotencyService idem,
             Clock clock,
-            AssessmentJudgeWorker judgeWorker) {
+            AssessmentJudgeWorker judgeWorker,
+            RateLimitService rateLimit) {
         this.submissions = submissions;
         this.codes = codes;
         this.assessments = assessments;
@@ -93,6 +98,7 @@ public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionServ
         this.idem = idem;
         this.clock = clock;
         this.judgeWorker = judgeWorker;
+        this.rateLimit = rateLimit;
     }
 
     @Override
@@ -111,6 +117,13 @@ public class AssessmentSubmissionServiceImpl implements AssessmentSubmissionServ
                         key,
                         request,
                         () -> {
+                            rateLimit.check(
+                                    "assessment-submission:"
+                                            + actor.userId()
+                                            + ":"
+                                            + assessmentId,
+                                    SUBMISSIONS_PER_MINUTE,
+                                    60);
                             LocalDateTime now = nowUtc();
                             var submission = new AssessmentSubmission();
                             submission.setAssessmentId(assessmentId);
