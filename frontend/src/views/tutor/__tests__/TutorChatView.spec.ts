@@ -194,4 +194,41 @@ describe('TutorChatView', () => {
     expect(wrapper.text()).not.toContain('旧问题')
     expect(wrapper.text()).toContain('可以这样问')
   })
+
+  it('助教回复按 Markdown 渲染加粗、列表与代码块，并转义 HTML 防 XSS', async () => {
+    mocks.askTutorChat.mockResolvedValue({
+      conversationId: '15',
+      conversationTitle: '二分查找',
+      available: true,
+      reply: [
+        '核心思路：**缩小搜索区间**，配合 `mid` 判断。',
+        '',
+        '- 左边界 `left = 0`',
+        '- 右边界 **right = n - 1**',
+        '',
+        '```java',
+        'int mid = left + (right - left) / 2;',
+        '```',
+        '',
+        '<img src=x onerror=alert(1)><script>alert(1)</script>',
+      ].join('\n'),
+      model: 'mimo-v2.6-flash',
+    })
+
+    const wrapper = mountView()
+    await flushPromises()
+    await sendMessage(wrapper, '怎么写二分查找？')
+
+    const assistant = wrapper.get('.bubble--assistant')
+    expect(assistant.findAll('strong').map((el) => el.text())).toEqual([
+      '缩小搜索区间',
+      'right = n - 1',
+    ])
+    expect(assistant.text()).not.toContain('**')
+    expect(assistant.findAll('ul li')).toHaveLength(2)
+    expect(assistant.find('pre code').text()).toContain('int mid = left + (right - left) / 2;')
+    expect(assistant.find('img').exists()).toBe(false)
+    expect(assistant.find('script').exists()).toBe(false)
+    expect(assistant.text()).toContain('<script>alert(1)</script>')
+  })
 })

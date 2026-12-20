@@ -30,6 +30,7 @@ import {
 } from '@/api/modules/tutor'
 import { describeError, toApiError } from '@/api/errors'
 import { newIdempotencyKey } from '@/api/idempotency'
+import TutorMarkdown from '@/components/tutor/TutorMarkdown.vue'
 import TutorProfilePanel from '@/components/tutor/TutorProfilePanel.vue'
 import { useAuthStore } from '@/stores/auth'
 import { formatDateTime } from '@/utils/datetime'
@@ -429,7 +430,12 @@ onMounted(async () => {
                 >
                   <span v-if="bubble.role === 'assistant'" class="bubble__avatar">助教</span>
                   <div class="bubble__text">
+                    <TutorMarkdown
+                      v-if="bubble.role === 'assistant'"
+                      :content="bubble.content"
+                    />
                     <template
+                      v-else
                       v-for="(segment, segIndex) in segments(bubble.content)"
                       :key="segIndex"
                     >

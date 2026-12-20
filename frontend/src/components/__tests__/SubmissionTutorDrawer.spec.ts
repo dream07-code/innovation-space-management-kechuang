@@ -166,4 +166,25 @@ describe('SubmissionTutorDrawer', () => {
 
     expect(wrapper.text()).toContain('判题结束后再问')
   })
+
+  it('助教回复按 Markdown 渲染加粗与列表，并转义 HTML 防 XSS', async () => {
+    mocks.askSubmissionTutor.mockResolvedValue({
+      available: true,
+      reply: '1. 先检查 **边界条件**\n2. 再核对 `i < n`\n<script>alert(1)</script>',
+      model: 'mimo-v2.6-flash',
+    })
+
+    const wrapper = mountDrawer()
+    await flushPromises()
+    const chip = wrapper.findAll('button').find((item) => item.text().includes('这道题为什么错'))
+    await chip!.trigger('click')
+    await flushPromises()
+
+    const assistant = wrapper.get('.bubble--assistant')
+    expect(assistant.find('strong').text()).toBe('边界条件')
+    expect(assistant.findAll('ol li')).toHaveLength(2)
+    expect(assistant.find('code').text()).toBe('i < n')
+    expect(assistant.find('script').exists()).toBe(false)
+    expect(assistant.text()).toContain('<script>alert(1)</script>')
+  })
 })

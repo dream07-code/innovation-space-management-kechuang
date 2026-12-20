@@ -218,4 +218,31 @@ describe('ProblemListView', () => {
     )
     expect(mocks.listAssessmentProblems).toHaveBeenCalledTimes(2)
   })
+
+  it('管理端题库表右侧固定操作列且按钮不截断，学生端保持紧凑列宽', async () => {
+    mocks.listAssessmentProblems.mockResolvedValue({ items: [draftProblem], page: 1, size: 20, total: 1 })
+    const adminWrapper = mount(ProblemListView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    const adminCols = adminWrapper.findAllComponents({ name: 'ElTableColumn' })
+    const adminOpCol = adminCols.find((col) => col.props('label') === '操作')
+    expect(adminOpCol).toBeDefined()
+    expect(adminOpCol!.props('fixed')).toBe('right')
+    expect(Number(adminOpCol!.props('width'))).toBeGreaterThanOrEqual(210)
+    const actions = adminWrapper.get('[data-test="problem-actions-31"]')
+    expect(actions.text()).toContain('查看')
+    expect(actions.text()).toContain('编辑')
+    expect(actions.text()).toContain('删除')
+
+    mocks.auth.isAdmin = false
+    mocks.auth.isStudent = true
+    const studentWrapper = mount(ProblemListView, { global: { plugins: [ElementPlus] } })
+    await flushPromises()
+
+    const studentCols = studentWrapper.findAllComponents({ name: 'ElTableColumn' })
+    const studentOpCol = studentCols.find((col) => col.props('label') === '操作')
+    expect(studentOpCol).toBeDefined()
+    expect(studentOpCol!.props('fixed')).toBe('right')
+    expect(Number(studentOpCol!.props('width'))).toBeLessThanOrEqual(120)
+  })
 })

@@ -293,8 +293,8 @@ onMounted(load)
       </el-form-item>
     </el-form>
 
-    <el-table v-loading="loading" :data="items" row-key="id">
-      <el-table-column prop="title" label="题目" min-width="230">
+    <el-table v-loading="loading" :data="items" row-key="id" class="problem-table">
+      <el-table-column prop="title" label="题目" min-width="180">
         <template #default="{ row }">
           <div class="problem-title-cell">
             <el-tooltip :content="row.title" placement="top" :show-after="300">
@@ -312,49 +312,51 @@ onMounted(load)
           </div>
         </template>
       </el-table-column>
-      <el-table-column prop="summary" label="摘要" min-width="250" show-overflow-tooltip />
-      <el-table-column label="难度" width="90">
+      <el-table-column prop="summary" label="摘要" min-width="180" show-overflow-tooltip />
+      <el-table-column label="难度" width="84">
         <template #default="{ row }">
           <el-tag :type="difficultyMetaLabel(row.difficulty).type" effect="plain">
             {{ difficultyMetaLabel(row.difficulty).label }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
+      <el-table-column label="状态" width="88">
         <template #default="{ row }">
           <el-tag :type="problemStatusMeta(row.status).type" effect="plain">
             {{ problemStatusMeta(row.status).label }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="标签" min-width="160">
+      <el-table-column label="标签" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">{{ row.tags.join('、') || '—' }}</template>
       </el-table-column>
-      <el-table-column label="语言" min-width="170">
+      <el-table-column label="语言" min-width="130" show-overflow-tooltip>
         <template #default="{ row }">{{ row.allowedLanguages.map(languageLabel).join('、') }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="200">
+      <el-table-column label="操作" fixed="right" :width="canManage ? 220 : 100">
         <template #default="{ row }">
-          <el-button link type="primary" :icon="View" @click="goDetail(row)">查看</el-button>
-          <el-button
-            v-if="canManage"
-            link
-            type="primary"
-            :icon="Edit"
-            @click="router.push({ name: 'oj-problem-edit', params: { problemId: row.id } })"
-          >
-            编辑
-          </el-button>
-          <el-button
-            v-if="canManage"
-            link
-            type="danger"
-            :icon="Delete"
-            :data-test="`delete-${row.id}`"
-            @click="removeProblem(row)"
-          >
-            删除
-          </el-button>
+          <div class="table-actions" :data-test="`problem-actions-${row.id}`">
+            <el-button link type="primary" :icon="View" @click="goDetail(row)">查看</el-button>
+            <el-button
+              v-if="canManage"
+              link
+              type="primary"
+              :icon="Edit"
+              @click="router.push({ name: 'oj-problem-edit', params: { problemId: row.id } })"
+            >
+              编辑
+            </el-button>
+            <el-button
+              v-if="canManage"
+              link
+              type="danger"
+              :icon="Delete"
+              :data-test="`delete-${row.id}`"
+              @click="removeProblem(row)"
+            >
+              删除
+            </el-button>
+          </div>
         </template>
       </el-table-column>
     </el-table>
@@ -474,6 +476,21 @@ onMounted(load)
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.problem-table {
+  width: 100%;
+}
+
+.table-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  white-space: nowrap;
+}
+
+.table-actions :deep(.el-button + .el-button) {
+  margin-left: 0;
 }
 
 .pager {

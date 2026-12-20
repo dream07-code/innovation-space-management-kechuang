@@ -14,6 +14,7 @@ import { ElMessage } from 'element-plus'
 
 import { askSubmissionTutor } from '@/api/modules/oj'
 import { describeError, toApiError } from '@/api/errors'
+import TutorMarkdown from '@/components/tutor/TutorMarkdown.vue'
 import type { SubmissionTutorTurn } from '@/api/types'
 
 interface Recommendation {
@@ -193,7 +194,8 @@ watch(
         >
           <span v-if="bubble.role === 'assistant'" class="bubble__avatar">助教</span>
           <div class="bubble__text">
-            <template v-for="(segment, index) in segments(bubble.content)" :key="index">
+            <TutorMarkdown v-if="bubble.role === 'assistant'" :content="bubble.content" />
+            <template v-else v-for="(segment, segIndex) in segments(bubble.content)" :key="segIndex">
               <pre v-if="segment.type === 'code'" class="bubble__code">{{ segment.content }}</pre>
               <p v-else-if="segment.content.trim()" class="bubble__para">{{ segment.content.trim() }}</p>
             </template>
