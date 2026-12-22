@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import io.github.dream07code.innovationspace.ai.scoring.TutorCancellationRegistry;
 import io.github.dream07code.innovationspace.ai.scoring.TutorChatAi;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
@@ -51,6 +52,7 @@ class TutorChatServiceImplTest {
     private TutorRepository repository;
     private TutorChatAi ai;
     private AssessmentProblemService problems;
+    private TutorCancellationRegistry cancellation;
     private TutorChatServiceImpl service;
 
     @BeforeEach
@@ -58,11 +60,17 @@ class TutorChatServiceImplTest {
         repository = mock(TutorRepository.class);
         problems = mock(AssessmentProblemService.class);
         ai = mock(TutorChatAi.class);
+        cancellation = new TutorCancellationRegistry();
         when(problems.get(anyLong(), any())).thenReturn(problem());
         when(repository.createConversation(anyLong(), anyString(), any(), any())).thenReturn(CONVERSATION_ID);
         when(repository.findConversation(CONVERSATION_ID))
                 .thenReturn(Optional.of(summary(CONVERSATION_ID, MEMBER_ID, null)));
         when(repository.recentMessages(anyLong(), anyInt())).thenReturn(List.of());
+        when(repository.appendMessage(anyLong(), eq("user"), anyString(), any())).thenReturn(501L);
+        when(repository.appendMessage(
+                        anyLong(), eq("user"), anyString(), any(), any(), any(), any()))
+                .thenReturn(501L);
+        when(repository.appendMessage(anyLong(), eq("assistant"), anyString(), any())).thenReturn(502L);
 
         service =
                 new TutorChatServiceImpl(
@@ -71,7 +79,8 @@ class TutorChatServiceImplTest {
                         ai,
                         properties(true, "openai-compatible"),
                         Clock.fixed(Instant.parse("2026-11-09T00:00:00Z"), ZoneOffset.UTC),
-                        mock(PlatformTransactionManager.class));
+                        mock(PlatformTransactionManager.class),
+                        cancellation);
     }
 
     @Test
@@ -350,6 +359,104 @@ class TutorChatServiceImplTest {
 
         assertEquals(404, error.status());
         verify(ai, never()).chat(any());
+    }
+
+    @Test
+    void quotesSameConversationMessageAndStoresSnapshot() {
+        when(repository.findMessage(CONVERSATION_ID, 401L))
+                .thenReturn(Optional.of(message(401L, "assistant", "先看边界条件 i < n")));
+        when(ai.chat(any())).thenReturn(new TutorChatAi.Reply("这里容易越界。", "mimo-v2.6-flash"));
+
+        var body =
+                service.chat(
+                        Map.of(
+                                "message", "为什么是小于 n？",
+                                "conversationId", String.valueOf(CONVERSATION_ID),
+                                "quotedMessageId", "401"),
+                        ACTOR);
+
+        assertEquals(true, body.get("available"));
+        assertEquals("501", body.get("userMessageId"));
+        assertEquals("502", body.get("assistantMessageId"));
+        @SuppressWarnings("unchecked")
+        var quoted = (Map<String, Object>) body.get("quotedMessage");
+        assertNotNull(quoted);
+        assertEquals("401", quoted.get("id"));
+        assertEquals("assistant", quoted.get("role"));
+        assertEquals("先看边界条件 i < n", quoted.get("content"));
+
+        verify(repository)
+                .appendMessage(
+                        eq(CONVERSATION_ID),
+                        eq("user"),
+                        eq("为什么是小于 n？"),
+                        eq(401L),
+                        eq("assistant"),
+                        eq("先看边界条件 i < n"),
+                        any());
+        var captor = ArgumentCaptor.forClass(TutorChatAi.ChatInput.class);
+        verify(ai).chat(captor.capture());
+        assertNotNull(captor.getValue().quotedMessage());
+        assertEquals("assistant", captor.getValue().quotedMessage().role());
+        assertEquals("先看边界条件 i < n", captor.getValue().quotedMessage().content());
+    }
+
+    @Test
+    void rejectsQuoteWithoutConversationOrFromAnotherConversation() {
+        var missingConv =
+                assertThrows(
+                        ApiException.class,
+                        () -> service.chat(Map.of("message", "追问", "quotedMessageId", "401"), ACTOR));
+        assertEquals(400, missingConv.status());
+
+        when(repository.findMessage(CONVERSATION_ID, 999L)).thenReturn(Optional.empty());
+        var notInConv =
+                assertThrows(
+                        ApiException.class,
+                        () ->
+                                service.chat(
+                                        Map.of(
+                                                "message", "追问",
+                                                "conversationId", String.valueOf(CONVERSATION_ID),
+                                                "quotedMessageId", "999"),
+                                        ACTOR));
+        assertEquals(404, notInConv.status());
+        verify(ai, never()).chat(any());
+    }
+
+    @Test
+    void cancelDuringAiCallSkipsPersistingAssistantReply() {
+        when(ai.chat(any()))
+                .thenAnswer(
+                        invocation -> {
+                            service.cancel(Map.of("requestId", "req-cancel-1"), ACTOR);
+                            return new TutorChatAi.Reply("不该落库的回复", "mimo-v2.6-flash");
+                        });
+
+        var body =
+                service.chat(
+                        Map.of("message", "讲一下动态规划", "requestId", "req-cancel-1"), ACTOR);
+
+        assertEquals(false, body.get("available"));
+        assertEquals(true, body.get("cancelled"));
+        assertNull(body.get("reply"));
+        assertNull(body.get("assistantMessageId"));
+        assertEquals("501", body.get("userMessageId"));
+        verify(repository).appendMessage(eq(CONVERSATION_ID), eq("user"), eq("讲一下动态规划"), any());
+        verify(repository, never()).appendMessage(eq(CONVERSATION_ID), eq("assistant"), anyString(), any());
+    }
+
+    @Test
+    void cancelAfterAssistantCommittedDeletesAssistantMessage() {
+        when(ai.chat(any())).thenReturn(new TutorChatAi.Reply("刚写完就收到取消", "mimo-v2.6-flash"));
+
+        service.chat(Map.of("message", "什么是堆", "requestId", "req-race-1"), ACTOR);
+        var cancelled = service.cancel(Map.of("requestId", "req-race-1"), ACTOR);
+
+        assertEquals(true, cancelled.get("cancelled"));
+        assertEquals(String.valueOf(CONVERSATION_ID), cancelled.get("conversationId"));
+        assertEquals("501", cancelled.get("userMessageId"));
+        verify(repository).deleteMessages(CONVERSATION_ID, List.of(502L));
     }
 
     private static TutorConversationSummary summary(long id, long memberId, Long problemId) {

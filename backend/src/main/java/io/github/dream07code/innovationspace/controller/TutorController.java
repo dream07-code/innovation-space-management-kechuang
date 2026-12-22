@@ -49,6 +49,12 @@ public class TutorController {
         return ApiResponse.success(chat.chat(request, actor));
     }
 
+    @PostMapping("/chat/cancel")
+    public ApiResponse<Map<String, Object>> cancelChat(
+            @RequestBody Map<String, Object> request, @CurrentUser SessionPrincipal actor) {
+        return ApiResponse.success(chat.cancel(request, actor));
+    }
+
     @GetMapping("/conversations")
     public ApiResponse<PageResult<Map<String, Object>>> conversations(
             @RequestParam(defaultValue = "1") int page,
@@ -88,6 +94,16 @@ public class TutorController {
             @CurrentUser SessionPrincipal actor) {
         IdempotentResponse<Map<String, Object>> result =
                 conversations.delete(conversationId, actor, key);
+        return ResponseEntity.status(result.status()).body(result.body());
+    }
+
+    @PostMapping("/conversations/{conversationId}/recall-last")
+    public ResponseEntity<ApiResponse<Map<String, Object>>> recallLast(
+            @PathVariable long conversationId,
+            @RequestHeader("Idempotency-Key") String key,
+            @CurrentUser SessionPrincipal actor) {
+        IdempotentResponse<Map<String, Object>> result =
+                conversations.recallLast(conversationId, actor, key);
         return ResponseEntity.status(result.status()).body(result.body());
     }
 

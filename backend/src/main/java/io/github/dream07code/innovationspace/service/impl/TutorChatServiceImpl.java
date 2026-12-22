@@ -1,10 +1,11 @@
 package io.github.dream07code.innovationspace.service.impl;
 
+import io.github.dream07code.innovationspace.ai.scoring.TutorCancellationRegistry;
+import io.github.dream07code.innovationspace.ai.scoring.TutorChatAi;
+import io.github.dream07code.innovationspace.ai.scoring.TutorChatRubric;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
-import io.github.dream07code.innovationspace.ai.scoring.TutorChatAi;
-import io.github.dream07code.innovationspace.ai.scoring.TutorChatRubric;
 import io.github.dream07code.innovationspace.security.SessionPrincipal;
 import io.github.dream07code.innovationspace.service.AssessmentProblemService;
 import io.github.dream07code.innovationspace.service.TutorChatService;
@@ -21,6 +22,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -49,6 +51,9 @@ public class TutorChatServiceImpl implements TutorChatService {
     /** 落库上限：比提示词上限宽，学生刷新后看到的仍是完整回答。 */
     private static final int MAX_CONTENT_CHARS = 8000;
     private static final int MAX_MESSAGE_CHARS = 1000;
+    private static final int MAX_QUOTED_PREVIEW_CHARS = 500;
+    private static final int MAX_QUOTED_PROMPT_CHARS = 1000;
+    private static final int MAX_REQUEST_ID_CHARS = 64;
     private static final long AI_WAIT_SECONDS = 20;
     private static final String NOT_ENABLED =
             "AI 助教未启用：需要 AI_SCORING_ENABLED=true 与 AI_PROVIDER=openai-compatible。";
@@ -60,6 +65,7 @@ public class TutorChatServiceImpl implements TutorChatService {
     private final Clock clock;
     private final TransactionTemplate tx;
     private final Semaphore aiSlots;
+    private final TutorCancellationRegistry cancellation;
 
     public TutorChatServiceImpl(
             TutorRepository repository,
@@ -68,6 +74,18 @@ public class TutorChatServiceImpl implements TutorChatService {
             ScoringProperties aiProperties,
             Clock clock,
             PlatformTransactionManager manager) {
+        this(repository, problems, ai, aiProperties, clock, manager, new TutorCancellationRegistry());
+    }
+
+    @Autowired
+    public TutorChatServiceImpl(
+            TutorRepository repository,
+            AssessmentProblemService problems,
+            TutorChatAi ai,
+            ScoringProperties aiProperties,
+            Clock clock,
+            PlatformTransactionManager manager,
+            TutorCancellationRegistry cancellation) {
         this.repository = repository;
         this.problems = problems;
         this.ai = ai;
@@ -75,6 +93,7 @@ public class TutorChatServiceImpl implements TutorChatService {
         this.clock = clock;
         this.tx = new TransactionTemplate(manager);
         this.aiSlots = new Semaphore(Math.max(2, aiProperties.getMaxConcurrency()));
+        this.cancellation = cancellation;
     }
 
     @Override
@@ -85,20 +104,51 @@ public class TutorChatServiceImpl implements TutorChatService {
         if (message.isBlank())
             throw new ApiException(400, ErrorCode.INVALID_REQUEST, "message is required");
         String question = cap(message, MAX_MESSAGE_CHARS);
+        Long conversationIdParam = parseOptionalId(body.get("conversationId"), "conversationId");
+        Long quotedMessageId = parseOptionalId(body.get("quotedMessageId"), "quotedMessageId");
+        if (quotedMessageId != null && conversationIdParam == null) {
+            throw new ApiException(
+                    400, ErrorCode.INVALID_REQUEST, "quotedMessageId requires conversationId");
+        }
+        String requestId = parseOptionalRequestId(body.get("requestId"));
+        TutorCancellationRegistry.ActiveCall call =
+                requestId == null ? null : cancellation.begin(actor.userId(), requestId);
+        if (call != null && call.isCancelled()) {
+            return cancelledResponse(null, null, null, null);
+        }
 
-        var resolved = conversation(body, actor, memberId, question);
+        var resolved = conversation(body, conversationIdParam, actor, memberId, question);
         var conversation = resolved.conversation();
+
+        QuotedResolved quoted = resolveQuote(conversation.id(), quotedMessageId);
+
         // 历史必须在写入本次提问之前读：否则提示词里会出现两条相同的问题。
         var history = history(conversation.id());
-        storeUserMessage(conversation.id(), question);
+        long userMessageId = storeUserMessage(conversation.id(), question, quoted);
+        if (call != null) {
+            call.attachConversation(conversation.id(), userMessageId);
+        }
 
-        var input = new TutorChatAi.ChatInput(problem(resolved.problemRow()), history, question);
+        var input =
+                new TutorChatAi.ChatInput(
+                        problem(resolved.problemRow()),
+                        history,
+                        question,
+                        quoted == null ? null : quoted.forPrompt());
 
         var out = new LinkedHashMap<String, Object>();
         out.put("conversationId", String.valueOf(conversation.id()));
         out.put("conversationTitle", conversation.title());
+        out.put("userMessageId", String.valueOf(userMessageId));
+        out.put("assistantMessageId", null);
+        out.put("quotedMessage", quoted == null ? null : quoted.view());
+        out.put("cancelled", false);
         out.put("promptVersion", TutorChatRubric.VERSION);
         out.put("generatedAt", TutorSupport.time(clock.instant()));
+
+        if (call != null && call.isCancelled()) {
+            return markCancelled(out);
+        }
 
         if (!aiProperties.isEnabled() || !"openai-compatible".equals(aiProperties.getProvider())) {
             out.put("available", false);
@@ -112,8 +162,15 @@ public class TutorChatServiceImpl implements TutorChatService {
         try {
             acquired = aiSlots.tryAcquire(AI_WAIT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException error) {
+            if (call != null && call.isCancelled()) {
+                return markCancelled(out);
+            }
             Thread.currentThread().interrupt();
             acquired = false;
+        }
+        if (call != null && call.isCancelled()) {
+            if (acquired) aiSlots.release();
+            return markCancelled(out);
         }
         if (!acquired) {
             out.put("available", false);
@@ -123,13 +180,35 @@ public class TutorChatServiceImpl implements TutorChatService {
             return out;
         }
         try {
-            var reply = ai.chat(input);
-            storeAssistant(conversation.id(), reply.content());
+            if (call != null && !call.attachCurrentThread()) {
+                return markCancelled(out);
+            }
+            TutorChatAi.Reply reply;
+            try {
+                reply = ai.chat(input);
+            } finally {
+                cancellation.detachThread(call);
+            }
+            if (call != null && call.isCancelled()) {
+                return markCancelled(out);
+            }
+            long assistantMessageId = storeAssistant(conversation.id(), reply.content());
+            if (call != null && !call.commitAssistant(assistantMessageId)) {
+                deleteMessageQuietly(conversation.id(), assistantMessageId);
+                return markCancelled(out);
+            }
             out.put("available", true);
             out.put("reply", reply.content());
             out.put("model", reply.model());
+            out.put("assistantMessageId", String.valueOf(assistantMessageId));
             return out;
+        } catch (TutorChatAi.Cancelled error) {
+            log.debug("AI tutor chat cancelled: {}", error.getMessage());
+            return markCancelled(out);
         } catch (TutorChatAi.Unavailable error) {
+            if (call != null && call.isCancelled()) {
+                return markCancelled(out);
+            }
             log.warn("AI tutor chat unavailable: {}", error.getMessage());
             out.put("available", false);
             out.put("reply", null);
@@ -141,6 +220,82 @@ public class TutorChatServiceImpl implements TutorChatService {
         }
     }
 
+    @Override
+    public Map<String, Object> cancel(Map<String, Object> request, SessionPrincipal actor) {
+        requireMember(actor);
+        var body = request == null ? Map.<String, Object>of() : request;
+        String requestId = parseOptionalRequestId(body.get("requestId"));
+        if (requestId == null) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "requestId is required");
+        }
+        var result = cancellation.cancel(actor.userId(), requestId);
+        if (result.conversationId() != null && result.assistantMessageId() != null) {
+            deleteMessageQuietly(result.conversationId(), result.assistantMessageId());
+        }
+        var out = new LinkedHashMap<String, Object>();
+        out.put("cancelled", true);
+        out.put(
+                "conversationId",
+                result.conversationId() == null ? null : String.valueOf(result.conversationId()));
+        out.put(
+                "userMessageId",
+                result.userMessageId() == null ? null : String.valueOf(result.userMessageId()));
+        return out;
+    }
+
+    private Map<String, Object> cancelledResponse(
+            Long conversationId, String title, Long userMessageId, Map<String, Object> quotedView) {
+        var out = new LinkedHashMap<String, Object>();
+        out.put("conversationId", conversationId == null ? null : String.valueOf(conversationId));
+        out.put("conversationTitle", title);
+        out.put("userMessageId", userMessageId == null ? null : String.valueOf(userMessageId));
+        out.put("assistantMessageId", null);
+        out.put("quotedMessage", quotedView);
+        out.put("promptVersion", TutorChatRubric.VERSION);
+        out.put("generatedAt", TutorSupport.time(clock.instant()));
+        return markCancelled(out);
+    }
+
+    private static Map<String, Object> markCancelled(Map<String, Object> out) {
+        out.put("available", false);
+        out.put("cancelled", true);
+        out.put("reply", null);
+        out.put("model", null);
+        out.put("assistantMessageId", null);
+        out.put("error", null);
+        return out;
+    }
+
+    private QuotedResolved resolveQuote(long conversationId, Long quotedMessageId) {
+        if (quotedMessageId == null) return null;
+        var found =
+                repository
+                        .findMessage(conversationId, quotedMessageId)
+                        .orElseThrow(() -> new ApiException(404, ErrorCode.NOT_FOUND));
+        String role = TutorSupport.lower(found.role());
+        if (!"user".equals(role) && !"assistant".equals(role)) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        String rawContent = text(found.content());
+        if (rawContent.isBlank()) {
+            throw new ApiException(404, ErrorCode.NOT_FOUND);
+        }
+        String preview = cap(rawContent, MAX_QUOTED_PREVIEW_CHARS);
+        var forPrompt = new TutorChatAi.QuotedMessage(role, cap(rawContent, MAX_QUOTED_PROMPT_CHARS));
+        var view = new LinkedHashMap<String, Object>();
+        view.put("id", String.valueOf(found.id()));
+        view.put("role", role);
+        view.put("content", preview);
+        return new QuotedResolved(found.id(), role, preview, forPrompt, view);
+    }
+
+    private record QuotedResolved(
+            long id,
+            String role,
+            String preview,
+            TutorChatAi.QuotedMessage forPrompt,
+            Map<String, Object> view) {}
+
     /**
       * 定位会话：给了 id 就取本人的会话（别人的 id 一律 404），没给就新建。
       *
@@ -148,8 +303,11 @@ public class TutorChatServiceImpl implements TutorChatService {
       * 避免新问题同时出现在「历史」和「本轮问题」里。题面顺带返回，避免同一题查两遍。
       */
     private Resolved conversation(
-            Map<String, Object> body, SessionPrincipal actor, long memberId, String question) {
-        Long conversationId = parseConversationId(body.get("conversationId"));
+            Map<String, Object> body,
+            Long conversationId,
+            SessionPrincipal actor,
+            long memberId,
+            String question) {
         var now = clock.instant();
 
         if (conversationId != null) {
@@ -202,14 +360,34 @@ public class TutorChatServiceImpl implements TutorChatService {
     /** 合法的题目 id 与它的题面行。 */
     private record ProblemRef(long id, Map<String, Object> row) {}
 
-    private void storeUserMessage(long conversationId, String question) {
+    private long storeUserMessage(long conversationId, String question, QuotedResolved quoted) {
         var now = clock.instant();
-        tx.execute(
-                status -> {
-                    repository.appendMessage(conversationId, "user", cap(question, MAX_CONTENT_CHARS), now);
-                    repository.touchConversation(conversationId, now);
-                    return null;
-                });
+        Long id =
+                tx.execute(
+                        status -> {
+                            long messageId;
+                            if (quoted == null) {
+                                messageId =
+                                        repository.appendMessage(
+                                                conversationId,
+                                                "user",
+                                                cap(question, MAX_CONTENT_CHARS),
+                                                now);
+                            } else {
+                                messageId =
+                                        repository.appendMessage(
+                                                conversationId,
+                                                "user",
+                                                cap(question, MAX_CONTENT_CHARS),
+                                                quoted.id(),
+                                                quoted.role(),
+                                                quoted.preview(),
+                                                now);
+                            }
+                            repository.touchConversation(conversationId, now);
+                            return messageId;
+                        });
+        return id == null ? 0L : id;
     }
 
     /** 只取最近若干条，且逐条截断：历史是提示词输入，不是事实来源。 */
@@ -226,14 +404,37 @@ public class TutorChatServiceImpl implements TutorChatService {
         return List.copyOf(turns);
     }
 
-    private void storeAssistant(long conversationId, String content) {
+    private long storeAssistant(long conversationId, String content) {
         var now = clock.instant();
-        tx.execute(
-                status -> {
-                    repository.appendMessage(conversationId, "assistant", cap(content, MAX_CONTENT_CHARS), now);
-                    repository.touchConversation(conversationId, now);
-                    return null;
-                });
+        Long id =
+                tx.execute(
+                        status -> {
+                            long messageId =
+                                    repository.appendMessage(
+                                            conversationId,
+                                            "assistant",
+                                            cap(content, MAX_CONTENT_CHARS),
+                                            now);
+                            repository.touchConversation(conversationId, now);
+                            return messageId;
+                        });
+        return id == null ? 0L : id;
+    }
+
+    private void deleteMessageQuietly(long conversationId, long messageId) {
+        try {
+            tx.execute(
+                    status -> {
+                        repository.deleteMessages(conversationId, List.of(messageId));
+                        return null;
+                    });
+        } catch (RuntimeException error) {
+            log.warn(
+                    "Failed to rollback cancelled assistant message {} in conversation {}: {}",
+                    messageId,
+                    conversationId,
+                    error.getMessage());
+        }
     }
 
     /** problemId 可空；给了就必须是合法 id 且当前角色可见（get 内部做可见性校验）。 */
@@ -276,12 +477,21 @@ public class TutorChatServiceImpl implements TutorChatService {
         }
     }
 
-    private static Long parseConversationId(Object raw) {
+    private static Long parseOptionalId(Object raw, String field) {
         String value = text(raw);
         if (value.isBlank()) return null;
         if (!TutorSupport.isId(value))
-            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "conversationId is invalid");
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, field + " is invalid");
         return Long.valueOf(value);
+    }
+
+    private static String parseOptionalRequestId(Object raw) {
+        String value = text(raw);
+        if (value.isBlank()) return null;
+        if (value.length() > MAX_REQUEST_ID_CHARS) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "requestId is too long");
+        }
+        return value;
     }
 
     private static long requireMember(SessionPrincipal actor) {

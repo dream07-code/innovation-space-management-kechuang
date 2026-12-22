@@ -12,4 +12,7 @@ import java.util.Map;
   */
 public interface TutorChatService {
     Map<String, Object> chat(Map<String, Object> request, SessionPrincipal actor);
+
+    /** 中止正在进行的一次助教生成，取消上游请求并阻止落库助教回复。 */
+    Map<String, Object> cancel(Map<String, Object> request, SessionPrincipal actor);
 }

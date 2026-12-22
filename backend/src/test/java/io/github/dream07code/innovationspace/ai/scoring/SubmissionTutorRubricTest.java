@@ -136,4 +136,24 @@ class SubmissionTutorRubricTest {
             assertNotNull(message.get("content"), "content 不能为空");
         }
     }
+
+    @Test
+    void formatsQuotedMessageInsideFinalUserTurn() {
+        var quoted = new SubmissionTutorAi.QuotedMessage("user", "我以为 return a-b 是求差");
+        var input =
+                new SubmissionTutorAi.TutorInput(
+                        problem("读入两个整数，输出它们的和。"),
+                        "java",
+                        "class Solution { int sum(int a,int b){return a-b;} }",
+                        judge(),
+                        List.of(),
+                        "那我这里是不是理解反了？",
+                        quoted);
+
+        var messages = SubmissionTutorRubric.messages(input);
+        String last = (String) messages.getLast().get("content");
+        assertTrue(last.contains("引用本对话历史消息（学生"));
+        assertTrue(last.contains("我以为 return a-b 是求差"));
+        assertTrue(last.contains("那我这里是不是理解反了？"));
+    }
 }

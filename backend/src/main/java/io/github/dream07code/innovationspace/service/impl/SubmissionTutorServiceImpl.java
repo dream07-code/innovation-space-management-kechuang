@@ -3,6 +3,7 @@ package io.github.dream07code.innovationspace.service.impl;
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import io.github.dream07code.innovationspace.ai.scoring.SubmissionTutorAi;
 import io.github.dream07code.innovationspace.ai.scoring.SubmissionTutorRubric;
+import io.github.dream07code.innovationspace.ai.scoring.TutorCancellationRegistry;
 import io.github.dream07code.innovationspace.common.api.ErrorCode;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
@@ -27,6 +28,7 @@ import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 /**
@@ -46,6 +48,8 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
     private static final int MAX_HISTORY_TURNS = 12;
     private static final int MAX_TURN_CHARS = 2000;
     private static final int MAX_MESSAGE_CHARS = 1000;
+    private static final int MAX_QUOTED_CHARS = 1000;
+    private static final int MAX_REQUEST_ID_CHARS = 64;
     private static final long AI_WAIT_SECONDS = 20;
     private static final DateTimeFormatter OFFSET =
             DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssXXX");
@@ -60,6 +64,7 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
     private final ScoringProperties aiProperties;
     private final Clock clock;
     private final Semaphore aiSlots;
+    private final TutorCancellationRegistry cancellation;
 
     public SubmissionTutorServiceImpl(
             AssessmentSubmissionService submissions,
@@ -69,6 +74,27 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
             SubmissionTutorAi ai,
             ScoringProperties aiProperties,
             Clock clock) {
+        this(
+                submissions,
+                problems,
+                codes,
+                testCaseResults,
+                ai,
+                aiProperties,
+                clock,
+                new TutorCancellationRegistry());
+    }
+
+    @Autowired
+    public SubmissionTutorServiceImpl(
+            AssessmentSubmissionService submissions,
+            AssessmentProblemService problems,
+            AssessmentSubmissionCodeMapper codes,
+            OjTestCaseResultMapper testCaseResults,
+            SubmissionTutorAi ai,
+            ScoringProperties aiProperties,
+            Clock clock,
+            TutorCancellationRegistry cancellation) {
         this.submissions = submissions;
         this.problems = problems;
         this.codes = codes;
@@ -77,15 +103,19 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
         this.aiProperties = aiProperties;
         this.clock = clock;
         this.aiSlots = new Semaphore(Math.max(2, aiProperties.getMaxConcurrency()));
+        this.cancellation = cancellation;
     }
 
     @Override
     public Map<String, Object> chat(
             long submissionId, Map<String, Object> request, SessionPrincipal actor) {
-        String message = text(request == null ? null : request.get("message"));
+        var body = request == null ? Map.<String, Object>of() : request;
+        String message = text(body.get("message"));
         if (message.isBlank()) {
             throw new ApiException(400, ErrorCode.INVALID_REQUEST, "message is required");
         }
+        String requestId = parseOptionalRequestId(body.get("requestId"));
+        SubmissionTutorAi.QuotedMessage quoted = parseQuotedMessage(body.get("quotedMessage"));
 
         // get() 已做可见性校验：本人、所辖方向负责人、学院管理员。
         var submission = submissions.get(submissionId, actor);
@@ -97,6 +127,20 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
         var judgeResult = (Map<String, Object>) submission.get("judgeResult");
         if (judgeResult == null) {
             throw new ApiException(409, ErrorCode.INVALID_STATE, "judge result missing");
+        }
+
+        TutorCancellationRegistry.ActiveCall call =
+                requestId != null && actor != null
+                        ? cancellation.begin(actor.userId(), requestId)
+                        : null;
+
+        var out = new LinkedHashMap<String, Object>();
+        out.put("cancelled", false);
+        out.put("promptVersion", SubmissionTutorRubric.VERSION);
+        out.put("generatedAt", now());
+
+        if (call != null && call.isCancelled()) {
+            return markCancelled(out);
         }
 
         long problemId = Long.parseLong(String.valueOf(submission.get("problemId")));
@@ -121,12 +165,9 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
                                         ? null
                                         : String.valueOf(judgeResult.get("safeError")),
                                 failedCases(submissionId)),
-                        history(request.get("history")),
-                        cap(message, MAX_MESSAGE_CHARS));
-
-        var out = new LinkedHashMap<String, Object>();
-        out.put("promptVersion", SubmissionTutorRubric.VERSION);
-        out.put("generatedAt", now());
+                        history(body.get("history")),
+                        cap(message, MAX_MESSAGE_CHARS),
+                        quoted);
 
         if (!aiProperties.isEnabled() || !"openai-compatible".equals(aiProperties.getProvider())) {
             out.put("available", false);
@@ -140,8 +181,15 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
         try {
             acquired = aiSlots.tryAcquire(AI_WAIT_SECONDS, TimeUnit.SECONDS);
         } catch (InterruptedException error) {
+            if (call != null && call.isCancelled()) {
+                return markCancelled(out);
+            }
             Thread.currentThread().interrupt();
             acquired = false;
+        }
+        if (call != null && call.isCancelled()) {
+            if (acquired) aiSlots.release();
+            return markCancelled(out);
         }
         if (!acquired) {
             out.put("available", false);
@@ -151,12 +199,29 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
             return out;
         }
         try {
-            var reply = ai.chat(input);
+            if (call != null && !call.attachCurrentThread()) {
+                return markCancelled(out);
+            }
+            SubmissionTutorAi.Reply reply;
+            try {
+                reply = ai.chat(input);
+            } finally {
+                cancellation.detachThread(call);
+            }
+            if (call != null && call.isCancelled()) {
+                return markCancelled(out);
+            }
             out.put("available", true);
             out.put("reply", reply.content());
             out.put("model", reply.model());
             return out;
+        } catch (SubmissionTutorAi.Cancelled error) {
+            log.debug("Submission tutor chat cancelled for submission {}", submissionId);
+            return markCancelled(out);
         } catch (SubmissionTutorAi.Unavailable error) {
+            if (call != null && call.isCancelled()) {
+                return markCancelled(out);
+            }
             log.warn("AI tutor unavailable for submission {}: {}", submissionId, error.getMessage());
             out.put("available", false);
             out.put("reply", null);
@@ -166,6 +231,55 @@ public class SubmissionTutorServiceImpl implements SubmissionTutorService {
         } finally {
             aiSlots.release();
         }
+    }
+
+    @Override
+    public Map<String, Object> cancel(
+            long submissionId, Map<String, Object> request, SessionPrincipal actor) {
+        if (actor == null) {
+            throw new ApiException(401, ErrorCode.UNAUTHORIZED);
+        }
+        submissions.get(submissionId, actor);
+        var body = request == null ? Map.<String, Object>of() : request;
+        String requestId = parseOptionalRequestId(body.get("requestId"));
+        if (requestId == null) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "requestId is required");
+        }
+        cancellation.cancel(actor.userId(), requestId);
+        var out = new LinkedHashMap<String, Object>();
+        out.put("cancelled", true);
+        return out;
+    }
+
+    private static Map<String, Object> markCancelled(Map<String, Object> out) {
+        out.put("available", false);
+        out.put("cancelled", true);
+        out.put("reply", null);
+        out.put("model", null);
+        out.put("error", null);
+        return out;
+    }
+
+    private static SubmissionTutorAi.QuotedMessage parseQuotedMessage(Object raw) {
+        if (raw == null) return null;
+        if (!(raw instanceof Map<?, ?> map)) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "quotedMessage is invalid");
+        }
+        String role = text(map.get("role")).toLowerCase(Locale.ROOT);
+        String content = text(map.get("content"));
+        if ((!"user".equals(role) && !"assistant".equals(role)) || content.isBlank()) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "quotedMessage is invalid");
+        }
+        return new SubmissionTutorAi.QuotedMessage(role, cap(content, MAX_QUOTED_CHARS));
+    }
+
+    private static String parseOptionalRequestId(Object raw) {
+        String value = text(raw);
+        if (value.isBlank()) return null;
+        if (value.length() > MAX_REQUEST_ID_CHARS) {
+            throw new ApiException(400, ErrorCode.INVALID_REQUEST, "requestId is too long");
+        }
+        return value;
     }
 
     /** 历史对话只接受 user/assistant 两种角色，非法项直接丢弃，不让脏结构进提示词。 */

@@ -2,6 +2,7 @@ package io.github.dream07code.innovationspace.ai.scoring;
 
 
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -11,6 +12,9 @@ import java.time.Duration;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -43,6 +47,10 @@ public class OpenAiCompatibleTutorChatAi implements TutorChatAi {
     public Reply chat(ChatInput input) {
         if (!properties.isEnabled() || !"openai-compatible".equals(properties.getProvider()))
             throw new Unavailable("AI tutor provider is not configured");
+        if (Thread.currentThread().isInterrupted()) {
+            throw new Cancelled("AI tutor cancelled");
+        }
+        CompletableFuture<HttpResponse<InputStream>> future = null;
         try {
             var body = json.writeValueAsString(requestBody(input));
             var request =
@@ -52,9 +60,13 @@ public class OpenAiCompatibleTutorChatAi implements TutorChatAi {
                             .header("Content-Type", "application/json")
                             .POST(HttpRequest.BodyPublishers.ofString(body))
                             .build();
-            var response = client.send(request, HttpResponse.BodyHandlers.ofInputStream());
+            future = client.sendAsync(request, HttpResponse.BodyHandlers.ofInputStream());
+            var response = future.get();
             try (var stream = response.body()) {
                 byte[] bytes = stream.readNBytes(MAX_RESPONSE_BYTES + 1);
+                if (Thread.currentThread().isInterrupted()) {
+                    throw new Cancelled("AI tutor cancelled");
+                }
                 if (bytes.length > MAX_RESPONSE_BYTES) throw new Unavailable("AI response too large");
                 if (response.statusCode() / 100 != 2) throw new Unavailable("AI tutor request failed");
                 var content =
@@ -63,12 +75,26 @@ public class OpenAiCompatibleTutorChatAi implements TutorChatAi {
                                 .asText();
                 return new Reply(normalize(content), properties.getModel());
             }
-        } catch (Unavailable error) {
+        } catch (Cancelled | Unavailable error) {
             throw error;
         } catch (InterruptedException error) {
+            if (future != null) future.cancel(true);
             Thread.currentThread().interrupt();
-            throw new Unavailable("AI tutor interrupted", error);
+            throw new Cancelled("AI tutor cancelled", error);
+        } catch (CancellationException error) {
+            throw new Cancelled("AI tutor cancelled", error);
+        } catch (ExecutionException error) {
+            Throwable cause = error.getCause();
+            if (cause instanceof Cancelled cancelled) throw cancelled;
+            if (cause instanceof Unavailable unavailable) throw unavailable;
+            if (Thread.currentThread().isInterrupted()) {
+                throw new Cancelled("AI tutor cancelled", cause);
+            }
+            throw new Unavailable("AI tutor unavailable", cause != null ? cause : error);
         } catch (Exception error) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new Cancelled("AI tutor cancelled", error);
+            }
             throw new Unavailable("AI tutor unavailable", error);
         }
     }

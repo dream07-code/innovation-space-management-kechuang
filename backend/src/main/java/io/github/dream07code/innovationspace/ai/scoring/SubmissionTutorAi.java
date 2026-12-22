@@ -18,17 +18,38 @@ public interface SubmissionTutorAi {
 
     Reply chat(TutorInput input);
 
-    /** 一次提问所需的全部材料：题目、代码、判题结果、历史对话与本次问题。 */
+    /** 一次提问所需的全部材料：题目、代码、判题结果、历史对话、本次问题与可选引用消息。 */
     record TutorInput(
             Problem problem,
             String language,
             String code,
             Judge judge,
             List<Turn> history,
-            String message) {
+            String message,
+            QuotedMessage quotedMessage) {
+
+        public TutorInput(
+                Problem problem,
+                String language,
+                String code,
+                Judge judge,
+                List<Turn> history,
+                String message) {
+            this(problem, language, code, judge, history, message, null);
+        }
 
         public TutorInput {
             history = history == null ? List.of() : List.copyOf(history);
+        }
+    }
+
+    /** 学生显式引用的本对话历史消息（user / assistant）。 */
+    record QuotedMessage(String role, String content) {
+
+        public QuotedMessage {
+            if (!"user".equals(role) && !"assistant".equals(role))
+                throw new IllegalArgumentException("quoted role must be user or assistant");
+            content = content == null ? "" : content;
         }
     }
 
@@ -78,6 +99,17 @@ public interface SubmissionTutorAi {
         }
 
         public Unavailable(String message) {
+            super(message);
+        }
+    }
+
+    /** 本次生成被学生主动暂停/中止，属于预期取消，不按系统故障处理。 */
+    class Cancelled extends RuntimeException {
+        public Cancelled(String message, Throwable cause) {
+            super(message, cause);
+        }
+
+        public Cancelled(String message) {
             super(message);
         }
     }

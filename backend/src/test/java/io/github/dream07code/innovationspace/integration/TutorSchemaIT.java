@@ -30,7 +30,15 @@ class TutorSchemaIT {
             assertTrue(columns(statement, "tutor_conversation").containsAll(
                     List.of("id", "member_id", "title", "problem_id", "created_at", "updated_at")));
             assertTrue(columns(statement, "tutor_message").containsAll(
-                    List.of("id", "conversation_id", "role", "content", "created_at")));
+                    List.of(
+                            "id",
+                            "conversation_id",
+                            "role",
+                            "content",
+                            "quoted_message_id",
+                            "quoted_role",
+                            "quoted_content",
+                            "created_at")));
             assertTrue(columns(statement, "tutor_learning_profile").containsAll(
                     List.of(
                             "member_id", "attempted_problems", "passed_problems", "pass_rate",
@@ -42,6 +50,7 @@ class TutorSchemaIT {
             assertEquals("CASCADE", deleteRule(statement, "fk_tutor_profile_member"));
             assertEquals("CASCADE", deleteRule(statement, "fk_tutor_message_conversation"));
             assertEquals("SET NULL", deleteRule(statement, "fk_tutor_conversation_problem"));
+            assertEquals("SET NULL", deleteRule(statement, "fk_tutor_message_quoted"));
 
             // 外键级联：删会话后消息不残留。
             statement.executeUpdate(

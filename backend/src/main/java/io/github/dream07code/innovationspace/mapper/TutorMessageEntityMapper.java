@@ -15,7 +15,14 @@ import org.apache.ibatis.annotations.Param;
 public interface TutorMessageEntityMapper extends BaseMapper<TutorMessageEntity> {
 
     /** 消息行（id 正序返回，便于直接拼进提示词）。 */
-    record MessageRow(Long id, String role, String content, LocalDateTime createdAt) {}
+    record MessageRow(
+            Long id,
+            String role,
+            String content,
+            LocalDateTime createdAt,
+            Long quotedMessageId,
+            String quotedRole,
+            String quotedContent) {}
 
     /** 最近的 limit 条消息，按 id 正序返回。 */
     List<MessageRow> selectRecentMessages(

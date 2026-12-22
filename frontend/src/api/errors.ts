@@ -182,6 +182,18 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null
 }
 
+/** 判断错误是否由前端主动取消（AbortController / Axios CanceledError）引起。 */
+export function isCanceledError(error: unknown): boolean {
+  const match = (raw: unknown): boolean =>
+    isRecord(raw) &&
+    (raw.code === 'ERR_CANCELED' ||
+      raw.name === 'CanceledError' ||
+      raw.name === 'AbortError')
+  if (match(error)) return true
+  if (error instanceof ApiError && match(error.body)) return true
+  return false
+}
+
 /**
  * 把 axios 抛出的任意错误归一化成 ApiError。
  *

@@ -8,6 +8,7 @@
 import { API_PREFIX, get, patch, post, postWithoutIdempotency } from '../client'
 import type {
   CreateTutorConversationRequest,
+  TutorChatCancelled,
   TutorChatReply,
   TutorChatRequest,
   TutorConversation,
@@ -15,17 +16,11 @@ import type {
   TutorConversationList,
   TutorConversationMessages,
   TutorLearningProfile,
+  TutorRecallLastResult,
 } from '../types'
 
 const BASE = `${API_PREFIX}/tutor`
 
-/**
- * 就当前会话（或纯知识点）向 AI 助教提问。
- *
- * 不带 conversationId 时后端自动新建会话，并在响应里回传 id。
- * AI 未配置或调用失败时仍返回 200，`available=false` 并用 `error` 说明原因；
- * 前端只展示原因，不渲染占位回答。
- */
 /**
  * 助教对话的独立超时（3 分钟）。
  *
@@ -34,10 +29,26 @@ const BASE = `${API_PREFIX}/tutor`
  */
 export const TUTOR_CHAT_TIMEOUT_MS = 180_000
 
-export async function askTutorChat(payload: TutorChatRequest): Promise<TutorChatReply> {
+/**
+ * 就当前会话（或纯知识点）向 AI 助教提问。
+ *
+ * 不带 conversationId 时后端自动新建会话，并在响应里回传 id。
+ * AI 未配置或调用失败时仍返回 200，`available=false` 并用 `error` 说明原因；
+ * 前端只展示原因，不渲染占位回答。支持传入 AbortSignal 配合 cancelTutorChat 中止生成。
+ */
+export async function askTutorChat(
+  payload: TutorChatRequest,
+  options?: { signal?: AbortSignal },
+): Promise<TutorChatReply> {
   return postWithoutIdempotency<TutorChatReply>(`${BASE}/chat`, payload, {
     timeout: TUTOR_CHAT_TIMEOUT_MS,
+    signal: options?.signal,
   })
+}
+
+/** 中止正在进行的一次助教生成，取消上游请求并阻止助教回复落库。 */
+export async function cancelTutorChat(requestId: string): Promise<TutorChatCancelled> {
+  return postWithoutIdempotency<TutorChatCancelled>(`${BASE}/chat/cancel`, { requestId })
 }
 
 /** 本人会话列表，最近更新在前。 */
@@ -77,6 +88,18 @@ export async function deleteTutorConversation(
 ): Promise<TutorConversationDeleted> {
   return post<TutorConversationDeleted>(
     `${BASE}/conversations/${conversationId}/delete`,
+    {},
+    { idempotencyKey },
+  )
+}
+
+/** 撤回本会话最后一轮问答（成对删除 user + assistant，或单条未回复的尾部 user）。 */
+export async function recallLastTutorTurn(
+  conversationId: string,
+  idempotencyKey: string,
+): Promise<TutorRecallLastResult> {
+  return post<TutorRecallLastResult>(
+    `${BASE}/conversations/${conversationId}/recall-last`,
     {},
     { idempotencyKey },
   )

@@ -122,10 +122,25 @@ public class MapperTutorRepository implements TutorRepository {
 
     @Override
     public long appendMessage(long conversationId, String role, String content, Instant now) {
+        return appendMessage(conversationId, role, content, null, null, null, now);
+    }
+
+    @Override
+    public long appendMessage(
+            long conversationId,
+            String role,
+            String content,
+            Long quotedMessageId,
+            String quotedRole,
+            String quotedContent,
+            Instant now) {
         var row = new TutorMessageEntity();
         row.setConversationId(conversationId);
         row.setRole(role);
         row.setContent(content);
+        row.setQuotedMessageId(quotedMessageId);
+        row.setQuotedRole(quotedRole);
+        row.setQuotedContent(quotedContent);
         row.setCreatedAt(toLocal(now));
         messages.insert(row); // MP 回填 AUTO 主键
         var key = row.getId();
@@ -133,6 +148,35 @@ public class MapperTutorRepository implements TutorRepository {
             throw new IllegalStateException("tutor_message insert returned no key");
         }
         return key;
+    }
+
+    @Override
+    public Optional<TutorMessage> findMessage(long conversationId, long messageId) {
+        TutorMessageEntity row =
+                messages.selectOne(
+                        Wrappers.<TutorMessageEntity>lambdaQuery()
+                                .eq(TutorMessageEntity::getConversationId, conversationId)
+                                .eq(TutorMessageEntity::getId, messageId)
+                                .last("LIMIT 1"));
+        if (row == null) return Optional.empty();
+        return Optional.of(
+                new TutorMessage(
+                        row.getId(),
+                        row.getRole(),
+                        row.getContent(),
+                        toInstant(row.getCreatedAt()),
+                        row.getQuotedMessageId(),
+                        row.getQuotedRole(),
+                        row.getQuotedContent()));
+    }
+
+    @Override
+    public void deleteMessages(long conversationId, List<Long> messageIds) {
+        if (messageIds == null || messageIds.isEmpty()) return;
+        messages.delete(
+                Wrappers.<TutorMessageEntity>lambdaQuery()
+                        .eq(TutorMessageEntity::getConversationId, conversationId)
+                        .in(TutorMessageEntity::getId, messageIds));
     }
 
     @Override
@@ -145,7 +189,10 @@ public class MapperTutorRepository implements TutorRepository {
                             row.id(),
                             row.role(),
                             row.content(),
-                            toInstant(row.createdAt())));
+                            toInstant(row.createdAt()),
+                            row.quotedMessageId(),
+                            row.quotedRole(),
+                            row.quotedContent()));
         }
         return out;
     }

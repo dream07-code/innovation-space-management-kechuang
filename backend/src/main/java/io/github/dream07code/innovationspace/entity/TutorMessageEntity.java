@@ -28,6 +28,18 @@ public class TutorMessageEntity implements Serializable {
     @TableField("content")
     private String content;
 
+    /** 被引用的历史消息 id（同会话内，可空） */
+    @TableField("quoted_message_id")
+    private Long quotedMessageId;
+
+    /** 被引用消息的角色快照 user/assistant（可空） */
+    @TableField("quoted_role")
+    private String quotedRole;
+
+    /** 被引用消息的内容摘要快照（可空） */
+    @TableField("quoted_content")
+    private String quotedContent;
+
     /** 发送时间（UTC） */
     @TableField("created_at")
     private LocalDateTime createdAt;
@@ -62,6 +74,30 @@ public class TutorMessageEntity implements Serializable {
 
     public void setContent(String content) {
         this.content = content;
+    }
+
+    public Long getQuotedMessageId() {
+        return quotedMessageId;
+    }
+
+    public void setQuotedMessageId(Long quotedMessageId) {
+        this.quotedMessageId = quotedMessageId;
+    }
+
+    public String getQuotedRole() {
+        return quotedRole;
+    }
+
+    public void setQuotedRole(String quotedRole) {
+        this.quotedRole = quotedRole;
+    }
+
+    public String getQuotedContent() {
+        return quotedContent;
+    }
+
+    public void setQuotedContent(String quotedContent) {
+        this.quotedContent = quotedContent;
     }
 
     public LocalDateTime getCreatedAt() {

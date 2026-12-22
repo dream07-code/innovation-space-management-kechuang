@@ -17,6 +17,7 @@ import io.github.dream07code.innovationspace.tutor.TutorSupport;
 import java.time.Clock;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -157,6 +158,63 @@ public class TutorConversationServiceImpl implements TutorConversationService {
                                 }));
     }
 
+    @Override
+    public IdempotentResponse<Map<String, Object>> recallLast(
+            long conversationId, SessionPrincipal actor, String key) {
+        requireMember(actor);
+        return idem.execute(
+                actor,
+                "POST",
+                "/api/v1/tutor/conversations/" + conversationId + "/recall-last",
+                key,
+                Map.of(),
+                () ->
+                        tx.execute(
+                                status -> {
+                                    requireOwned(conversationId, actor);
+                                    List<TutorMessage> tail =
+                                            repository.recentMessages(conversationId, 2);
+                                    if (tail.isEmpty()) {
+                                        throw new ApiException(
+                                                409,
+                                                ErrorCode.INVALID_STATE,
+                                                "当前会话没有可撤回的消息");
+                                    }
+                                    TutorMessage last = tail.get(tail.size() - 1);
+                                    var idsToDelete = new ArrayList<Long>(2);
+                                    TutorMessage recalledUser = null;
+                                    if ("assistant".equals(last.role())
+                                            && tail.size() == 2
+                                            && "user".equals(tail.get(0).role())) {
+                                        recalledUser = tail.get(0);
+                                        idsToDelete.add(recalledUser.id());
+                                        idsToDelete.add(last.id());
+                                    } else if ("user".equals(last.role())) {
+                                        recalledUser = last;
+                                        idsToDelete.add(last.id());
+                                    } else {
+                                        idsToDelete.add(last.id());
+                                    }
+                                    repository.deleteMessages(conversationId, idsToDelete);
+                                    repository.touchConversation(conversationId, clock.instant());
+
+                                    var deletedStrings = new ArrayList<String>(idsToDelete.size());
+                                    for (Long id : idsToDelete) {
+                                        deletedStrings.add(String.valueOf(id));
+                                    }
+                                    var out = new LinkedHashMap<String, Object>();
+                                    out.put("conversationId", String.valueOf(conversationId));
+                                    out.put("recalledMessageIds", deletedStrings);
+                                    out.put(
+                                            "recalledUserContent",
+                                            recalledUser == null ? null : recalledUser.content());
+                                    out.put(
+                                            "recalledQuotedMessage",
+                                            recalledUser == null ? null : quotedView(recalledUser));
+                                    return IdempotentResponse.of(200, ApiResponse.success(out));
+                                }));
+    }
+
     private TutorConversationSummary requireOwned(long conversationId, SessionPrincipal actor) {
         long memberId = requireMember(actor);
         var summary =
@@ -209,8 +267,20 @@ public class TutorConversationServiceImpl implements TutorConversationService {
         out.put("id", String.valueOf(message.id()));
         out.put("role", message.role());
         out.put("content", message.content());
+        out.put("quotedMessage", quotedView(message));
         out.put("createdAt", TutorSupport.time(message.createdAt()));
         return out;
+    }
+
+    private static Map<String, Object> quotedView(TutorMessage message) {
+        if (!message.hasQuote()) return null;
+        var quoted = new LinkedHashMap<String, Object>();
+        quoted.put(
+                "id",
+                message.quotedMessageId() == null ? null : String.valueOf(message.quotedMessageId()));
+        quoted.put("role", message.quotedRole());
+        quoted.put("content", message.quotedContent());
+        return quoted;
     }
 
     private static String string(Object value) {

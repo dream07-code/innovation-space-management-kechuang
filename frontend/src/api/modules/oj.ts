@@ -34,6 +34,7 @@ import type {
   PracticeAttemptDetail,
   PublishAssessmentResultsResponse,
   SubmissionReport,
+  SubmissionTutorCancelled,
   SubmissionTutorReply,
   SubmissionTutorRequest,
   UpdateAssessmentProblemRequest,
@@ -355,16 +356,32 @@ export async function getPracticeAttempt(attemptId: string): Promise<PracticeAtt
 /**
  * 就一次判题结果向 AI 助教提问。
  *
- * 上下文（题目、代码、本次判题结果）由服务端按提交 id 组装，前端只能传问题与历史对话；
+ * 上下文（题目、代码、本次判题结果）由服务端按提交 id 组装，前端只能传问题、历史对话与可选引用；
  * 接口不写任何表、无副作用，因此不要求 Idempotency-Key。历史对话由前端保存并逐轮带回。
  */
 export async function askSubmissionTutor(
   submissionId: string,
   payload: SubmissionTutorRequest,
+  options?: { signal?: AbortSignal },
 ): Promise<SubmissionTutorReply> {
   return postWithoutIdempotency<SubmissionTutorReply>(
     `${SUBMISSIONS}/${submissionId}/tutor`,
     payload,
+    {
+      timeout: AI_GENERATE_TIMEOUT_MS,
+      signal: options?.signal,
+    },
+  )
+}
+
+/** 中止批改报告 AI 助教正在进行的一次生成。 */
+export async function cancelSubmissionTutor(
+  submissionId: string,
+  requestId: string,
+): Promise<SubmissionTutorCancelled> {
+  return postWithoutIdempotency<SubmissionTutorCancelled>(
+    `${SUBMISSIONS}/${submissionId}/tutor/cancel`,
+    { requestId },
   )
 }
 

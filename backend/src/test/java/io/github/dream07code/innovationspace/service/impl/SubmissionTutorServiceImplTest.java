@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.dream07code.innovationspace.ai.scoring.SubmissionTutorAi;
+import io.github.dream07code.innovationspace.ai.scoring.TutorCancellationRegistry;
 import io.github.dream07code.innovationspace.common.exception.ApiException;
 import io.github.dream07code.innovationspace.config.properties.ScoringProperties;
 import io.github.dream07code.innovationspace.entity.AssessmentSubmissionCode;
@@ -44,6 +45,7 @@ class SubmissionTutorServiceImplTest {
 
     private SubmissionTutorAi ai;
     private AssessmentSubmissionService submissions;
+    private TutorCancellationRegistry cancellation;
     private SubmissionTutorServiceImpl service;
 
     @BeforeEach
@@ -51,6 +53,7 @@ class SubmissionTutorServiceImplTest {
         submissions = mock(AssessmentSubmissionService.class);
         var problems = mock(AssessmentProblemService.class);
         ai = mock(SubmissionTutorAi.class);
+        cancellation = new TutorCancellationRegistry();
 
         when(submissions.get(anyLong(), any())).thenReturn(submission());
         when(problems.get(anyLong(), any())).thenReturn(problem());
@@ -68,7 +71,8 @@ class SubmissionTutorServiceImplTest {
                         testCaseResults,
                         ai,
                         properties(true, "openai-compatible"),
-                        Clock.fixed(Instant.parse("2026-11-09T00:00:00Z"), ZoneOffset.UTC));
+                        Clock.fixed(Instant.parse("2026-11-09T00:00:00Z"), ZoneOffset.UTC),
+                        cancellation);
     }
 
     @Test
@@ -188,6 +192,56 @@ class SubmissionTutorServiceImplTest {
         assertEquals(3, turns.size(), "system 角色应被丢弃");
         assertTrue(turns.stream().noneMatch(turn -> "system".equals(turn.role())));
         assertEquals("user", turns.getLast().role());
+    }
+
+    @Test
+    void forwardsQuotedMessageAndRejectsInvalidQuote() {
+        when(ai.chat(any())).thenReturn(new SubmissionTutorAi.Reply("看第 3 行", "mimo"));
+
+        service.chat(
+                SUBMISSION_ID,
+                Map.of(
+                        "message", "再解释一下这句",
+                        "quotedMessage", Map.of("role", "assistant", "content", "第 3 行用了减号")),
+                ACTOR);
+
+        var captor = ArgumentCaptor.forClass(SubmissionTutorAi.TutorInput.class);
+        verify(ai).chat(captor.capture());
+        assertNotNull(captor.getValue().quotedMessage());
+        assertEquals("assistant", captor.getValue().quotedMessage().role());
+        assertEquals("第 3 行用了减号", captor.getValue().quotedMessage().content());
+
+        var bad =
+                assertThrows(
+                        ApiException.class,
+                        () ->
+                                service.chat(
+                                        SUBMISSION_ID,
+                                        Map.of(
+                                                "message", "追问",
+                                                "quotedMessage", Map.of("role", "system", "content", "坏角色")),
+                                        ACTOR));
+        assertEquals(400, bad.status());
+    }
+
+    @Test
+    void cancelMarksInFlightRequestCancelled() {
+        when(ai.chat(any()))
+                .thenAnswer(
+                        invocation -> {
+                            service.cancel(SUBMISSION_ID, Map.of("requestId", "sub-req-1"), ACTOR);
+                            return new SubmissionTutorAi.Reply("已取消的回答", "mimo");
+                        });
+
+        var body =
+                service.chat(
+                        SUBMISSION_ID,
+                        Map.of("message", "为什么错", "requestId", "sub-req-1"),
+                        ACTOR);
+
+        assertEquals(false, body.get("available"));
+        assertEquals(true, body.get("cancelled"));
+        assertNull(body.get("reply"));
     }
 
     private static AssessmentSubmissionCode code() {

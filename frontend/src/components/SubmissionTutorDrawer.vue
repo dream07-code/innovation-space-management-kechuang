@@ -3,17 +3,30 @@
  * AI 助教对话抽屉。
  *
  * 挂在批改报告页：学生就这一次判题结果连续追问，至少覆盖「这道题为什么错」。
- * 上下文（题目、代码、判题结果）由后端按提交 id 组装，前端只发送问题与历史对话，
+ * 上下文（题目、代码、判题结果）由后端按提交 id 组装，前端只发送问题、历史对话与可选引用，
  * 因此抽屉里不做任何本地推断，也不缓存回答到浏览器存储。
+ *
+ * 支持：
+ * - 暂停：同步等待中点击中止请求并通知后端取消上游模型调用；
+ * - 撤回：仅允许撤回最后一轮问答（成对删除 user + assistant，或单条未回复的尾部 user）并回填输入框；
+ * - 引用本对话历史消息：可引用任意气泡并在本次提问里显式送进提示词。
  *
  * AI 不可用（未配置 / 调用失败 / 并发繁忙）时只显示原因，不渲染占位回答。
  */
-import { computed, nextTick, ref, watch } from 'vue'
-import { ChatDotRound, Promotion } from '@element-plus/icons-vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import {
+  ChatDotRound,
+  ChatLineSquare,
+  Close,
+  Promotion,
+  RefreshLeft,
+  VideoPause,
+} from '@element-plus/icons-vue'
 import { ElMessage } from 'element-plus'
 
-import { askSubmissionTutor } from '@/api/modules/oj'
-import { describeError, toApiError } from '@/api/errors'
+import { askSubmissionTutor, cancelSubmissionTutor } from '@/api/modules/oj'
+import { describeError, isCanceledError, toApiError } from '@/api/errors'
+import { newIdempotencyKey } from '@/api/idempotency'
 import TutorMarkdown from '@/components/tutor/TutorMarkdown.vue'
 import type { SubmissionTutorTurn } from '@/api/types'
 
@@ -41,9 +54,18 @@ const visible = computed({
   set: (value: boolean) => emit('update:modelValue', value),
 })
 
-interface Bubble {
+interface QuotedRef {
+  id: string
   role: 'user' | 'assistant'
   content: string
+}
+
+interface Bubble {
+  id: string
+  role: 'user' | 'assistant'
+  content: string
+  quotedMessage?: QuotedRef | null
+  paused?: boolean
 }
 
 interface Segment {
@@ -69,12 +91,27 @@ function segments(text: string): Segment[] {
   return out.length > 0 ? out : [{ type: 'text', content: text }]
 }
 
+let bubbleSeq = 0
+function nextBubbleId(): string {
+  bubbleSeq += 1
+  return `drawer-msg-${bubbleSeq}`
+}
+
 const messages = ref<Bubble[]>([])
 const draft = ref('')
+const quotedTarget = ref<QuotedRef | null>(null)
+const highlightedId = ref<string | null>(null)
 const sending = ref(false)
 const unavailable = ref('')
 const model = ref('')
 const scroller = ref<HTMLElement | null>(null)
+const inputRef = ref<{ focus?: () => void } | null>(null)
+
+let activeAbortController: AbortController | null = null
+let activeRequestId: string | null = null
+let activePendingBubble: Bubble | null = null
+let activeStopped = false
+let highlightTimer: ReturnType<typeof setTimeout> | null = null
 
 /** 首次打开给几个快捷问题，省得学生对着空输入框不知道问什么。 */
 const presets = [
@@ -86,37 +123,169 @@ const presets = [
 
 const canSend = computed(() => draft.value.trim().length > 0 && !sending.value)
 
+/** 仅允许撤回最后一轮问答（成对删除 user + assistant，或单条未回复的尾部 user）。 */
+const recallableIndex = computed<number | null>(() => {
+  if (sending.value || messages.value.length === 0) return null
+  const len = messages.value.length
+  const last = messages.value[len - 1]
+  if (!last) return null
+  if (last.role === 'assistant' && len >= 2 && messages.value[len - 2]?.role === 'user') {
+    return len - 2
+  }
+  if (last.role === 'user') {
+    return len - 1
+  }
+  return null
+})
+
+function quoteSnippet(text: string, max = 80): string {
+  const compact = text.replace(/\s+/g, ' ').trim()
+  return compact.length <= max ? compact : `${compact.slice(0, max)}…`
+}
+
+function roleLabel(role: 'user' | 'assistant'): string {
+  return role === 'assistant' ? '助教' : '我'
+}
+
 async function scrollToBottom(): Promise<void> {
   await nextTick()
   const node = scroller.value
   if (node) node.scrollTop = node.scrollHeight
 }
 
+function jumpToMessage(messageId?: string | null): void {
+  if (!messageId || !scroller.value) return
+  const target = scroller.value.querySelector<HTMLElement>(`[data-message-id="${messageId}"]`)
+  if (!target) return
+  if (typeof target.scrollIntoView === 'function') {
+    target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+  }
+  highlightedId.value = messageId
+  if (highlightTimer) clearTimeout(highlightTimer)
+  highlightTimer = setTimeout(() => {
+    highlightedId.value = null
+    highlightTimer = null
+  }, 1600)
+}
+
+function selectQuote(bubble: Bubble): void {
+  if (sending.value) return
+  quotedTarget.value = {
+    id: bubble.id,
+    role: bubble.role,
+    content: bubble.content,
+  }
+  inputRef.value?.focus?.()
+}
+
+function clearQuote(): void {
+  quotedTarget.value = null
+}
+
+function abortInFlight(silent = false): void {
+  if (!sending.value) return
+  const controller = activeAbortController
+  const reqId = activeRequestId
+  const pendingBubble = activePendingBubble
+
+  activeStopped = true
+  activeAbortController = null
+  activeRequestId = null
+  activePendingBubble = null
+  sending.value = false
+  unavailable.value = ''
+
+  if (pendingBubble && !silent) {
+    pendingBubble.paused = true
+  }
+  controller?.abort()
+  if (reqId) {
+    void cancelSubmissionTutor(props.submissionId, reqId).catch(() => undefined)
+  }
+}
+
+function stopGeneration(): void {
+  abortInFlight(false)
+}
+
+function recallLast(): void {
+  const idx = recallableIndex.value
+  if (idx === null || sending.value) return
+  const targetUser = messages.value[idx]
+  if (!targetUser) return
+
+  const removed = messages.value.splice(idx)
+  if (quotedTarget.value && removed.some((item) => item.id === quotedTarget.value?.id)) {
+    quotedTarget.value = null
+  }
+  draft.value = targetUser.content
+  if (
+    targetUser.quotedMessage &&
+    messages.value.some((item) => item.id === targetUser.quotedMessage?.id)
+  ) {
+    quotedTarget.value = { ...targetUser.quotedMessage }
+  }
+  unavailable.value = ''
+  inputRef.value?.focus?.()
+}
+
 async function send(text?: string): Promise<void> {
   const question = (text ?? draft.value).trim()
   if (!question || sending.value) return
+  const currentQuote = quotedTarget.value
   unavailable.value = ''
   // 历史只带之前的轮次，本次问题单独放 message，避免模型看到重复消息。
   const history: SubmissionTutorTurn[] = messages.value.map((m) => ({
     role: m.role,
     content: m.content,
   }))
-  messages.value.push({ role: 'user', content: question })
+  const userBubble: Bubble = {
+    id: nextBubbleId(),
+    role: 'user',
+    content: question,
+    quotedMessage: currentQuote ? { ...currentQuote } : null,
+  }
+  messages.value.push(userBubble)
   draft.value = ''
+  quotedTarget.value = null
+
+  const reqId = newIdempotencyKey()
+  const controller = new AbortController()
+  activeAbortController = controller
+  activeRequestId = reqId
+  activePendingBubble = userBubble
+  activeStopped = false
   sending.value = true
   await scrollToBottom()
+
   try {
-    const reply = await askSubmissionTutor(props.submissionId, {
-      message: question,
-      history,
-    })
+    const reply = await askSubmissionTutor(
+      props.submissionId,
+      {
+        message: question,
+        history,
+        requestId: reqId,
+        ...(currentQuote
+          ? { quotedMessage: { role: currentQuote.role, content: currentQuote.content } }
+          : {}),
+      },
+      { signal: controller.signal },
+    )
+    if (activeStopped || reply.cancelled) {
+      userBubble.paused = true
+      return
+    }
     if (reply.available && reply.reply) {
-      messages.value.push({ role: 'assistant', content: reply.reply })
+      messages.value.push({ id: nextBubbleId(), role: 'assistant', content: reply.reply })
       model.value = reply.model ?? ''
     } else {
       unavailable.value = reply.error || 'AI 助教暂不可用，请稍后重试。'
     }
   } catch (error) {
+    if (activeStopped || isCanceledError(error)) {
+      userBubble.paused = true
+      return
+    }
     const apiError = toApiError(error)
     const message = describeError(apiError)
     if (apiError.httpStatus === 409) {
@@ -126,17 +295,30 @@ async function send(text?: string): Promise<void> {
       ElMessage.error(message)
     }
   } finally {
-    sending.value = false
+    if (activeRequestId === reqId) {
+      activeAbortController = null
+      activeRequestId = null
+      activePendingBubble = null
+      sending.value = false
+    }
     await scrollToBottom()
   }
 }
 
 function reset(): void {
+  if (sending.value) abortInFlight(true)
   messages.value = []
   draft.value = ''
+  quotedTarget.value = null
+  highlightedId.value = null
   unavailable.value = ''
   model.value = ''
 }
+
+onBeforeUnmount(() => {
+  if (sending.value) abortInFlight(true)
+  if (highlightTimer) clearTimeout(highlightTimer)
+})
 
 watch(
   () => props.modelValue,
@@ -188,17 +370,61 @@ watch(
 
         <div
           v-for="(bubble, index) in messages"
-          :key="index"
+          :key="bubble.id"
+          :data-message-id="bubble.id"
           class="bubble"
-          :class="bubble.role === 'user' ? 'bubble--user' : 'bubble--assistant'"
+          :class="[
+            bubble.role === 'user' ? 'bubble--user' : 'bubble--assistant',
+            { 'bubble--highlighted': highlightedId === bubble.id },
+          ]"
         >
           <span v-if="bubble.role === 'assistant'" class="bubble__avatar">助教</span>
-          <div class="bubble__text">
-            <TutorMarkdown v-if="bubble.role === 'assistant'" :content="bubble.content" />
-            <template v-else v-for="(segment, segIndex) in segments(bubble.content)" :key="segIndex">
-              <pre v-if="segment.type === 'code'" class="bubble__code">{{ segment.content }}</pre>
-              <p v-else-if="segment.content.trim()" class="bubble__para">{{ segment.content.trim() }}</p>
-            </template>
+          <div class="bubble__col">
+            <div class="bubble__text">
+              <button
+                v-if="bubble.quotedMessage"
+                type="button"
+                class="bubble__quote"
+                title="点击定位原消息"
+                @click="jumpToMessage(bubble.quotedMessage.id)"
+              >
+                <span class="bubble__quote-role">
+                  引用 {{ roleLabel(bubble.quotedMessage.role) }}
+                </span>
+                <span class="bubble__quote-content">
+                  {{ quoteSnippet(bubble.quotedMessage.content, 68) }}
+                </span>
+              </button>
+
+              <TutorMarkdown v-if="bubble.role === 'assistant'" :content="bubble.content" />
+              <template v-else v-for="(segment, segIndex) in segments(bubble.content)" :key="segIndex">
+                <pre v-if="segment.type === 'code'" class="bubble__code">{{ segment.content }}</pre>
+                <p v-else-if="segment.content.trim()" class="bubble__para">{{ segment.content.trim() }}</p>
+              </template>
+            </div>
+
+            <div class="bubble__meta">
+              <span v-if="bubble.paused" class="bubble__paused">已暂停生成</span>
+              <div class="bubble__tools">
+                <button
+                  v-if="!sending"
+                  type="button"
+                  class="bubble__tool"
+                  @click="selectQuote(bubble)"
+                >
+                  <el-icon><ChatLineSquare /></el-icon>引用
+                </button>
+                <button
+                  v-if="recallableIndex === index"
+                  type="button"
+                  class="bubble__tool bubble__tool--danger"
+                  title="撤回本轮问答"
+                  @click="recallLast"
+                >
+                  <el-icon><RefreshLeft /></el-icon>撤回
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -232,7 +458,23 @@ watch(
       </div>
 
       <footer class="tutor__footer">
+        <div v-if="quotedTarget" class="quote-banner">
+          <div class="quote-banner__body">
+            <span class="quote-banner__label">引用 {{ roleLabel(quotedTarget.role) }}</span>
+            <span class="quote-banner__text">{{ quoteSnippet(quotedTarget.content, 72) }}</span>
+          </div>
+          <el-button
+            text
+            size="small"
+            :icon="Close"
+            aria-label="取消引用"
+            class="quote-banner__close"
+            @click="clearQuote"
+          />
+        </div>
+
         <el-input
+          ref="inputRef"
           v-model="draft"
           type="textarea"
           :rows="2"
@@ -244,7 +486,17 @@ watch(
         />
         <div class="tutor__actions">
           <span v-if="model" class="tutor__model">由 {{ model }} 生成</span>
-          <el-button type="primary" :icon="Promotion" :loading="sending" :disabled="!canSend" @click="send()">
+          <span v-else />
+          <el-button
+            v-if="sending"
+            type="danger"
+            plain
+            :icon="VideoPause"
+            @click="stopGeneration"
+          >
+            暂停
+          </el-button>
+          <el-button v-else type="primary" :icon="Promotion" :disabled="!canSend" @click="send()">
             发送
           </el-button>
         </div>
@@ -336,10 +588,28 @@ watch(
   display: flex;
   gap: 8px;
   align-items: flex-start;
+  border-radius: 8px;
+  transition: background 0.3s ease;
+}
+
+.bubble--highlighted {
+  background: rgba(76, 125, 255, 0.1);
 }
 
 .bubble--user {
   justify-content: flex-end;
+}
+
+.bubble__col {
+  display: flex;
+  max-width: 360px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+}
+
+.bubble--user .bubble__col {
+  align-items: flex-end;
 }
 
 .bubble__avatar {
@@ -366,6 +636,89 @@ watch(
   gap: 8px;
 }
 
+.bubble__quote {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  padding: 5px 8px;
+  border: 0;
+  border-left: 3px solid rgba(255, 255, 255, 0.7);
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
+  color: inherit;
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  cursor: pointer;
+}
+
+.bubble--assistant .bubble__quote {
+  border-left-color: var(--el-color-primary);
+  background: rgba(76, 125, 255, 0.08);
+}
+
+.bubble__quote-role {
+  font-size: 11px;
+  font-weight: 600;
+  opacity: 0.9;
+}
+
+.bubble__quote-content {
+  opacity: 0.92;
+  word-break: break-word;
+}
+
+.bubble__meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 20px;
+  padding: 0 2px;
+}
+
+.bubble__paused {
+  font-size: 11px;
+  color: var(--el-text-color-secondary);
+}
+
+.bubble__tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  opacity: 0.72;
+  transition: opacity 0.15s ease;
+}
+
+.bubble:hover .bubble__tools,
+.bubble:focus-within .bubble__tools {
+  opacity: 1;
+}
+
+.bubble__tool {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--el-text-color-secondary);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.bubble__tool:hover {
+  background: var(--el-fill-color);
+  color: var(--el-color-primary);
+}
+
+.bubble__tool--danger:hover {
+  color: var(--el-color-danger);
+}
+
 .bubble__para {
   margin: 0;
   white-space: pre-wrap;
@@ -378,6 +731,7 @@ watch(
   border: 1px solid var(--el-border-color-lighter);
   border-radius: 6px;
   background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-primary);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 12px;
   line-height: 1.55;
@@ -420,6 +774,44 @@ watch(
   display: flex;
   flex-direction: column;
   gap: 8px;
+}
+
+.quote-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border-left: 3px solid var(--el-color-primary);
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+}
+
+.quote-banner__body {
+  display: flex;
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.quote-banner__label {
+  color: var(--el-color-primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.quote-banner__text {
+  overflow: hidden;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quote-banner__close {
+  flex: none;
 }
 
 .tutor__actions {

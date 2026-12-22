@@ -4,9 +4,13 @@
 
     <!-- 最近消息：子查询倒序取 limit 条，外层翻回正序；历史只需要最近若干轮。 -->
     <select id="selectRecentMessages" resultType="io.github.dream07code.innovationspace.mapper.TutorMessageEntityMapper$MessageRow">
-        SELECT id, role, content, created_at AS createdAt
+        SELECT id, role, content, created_at AS createdAt,
+               quoted_message_id AS quotedMessageId,
+               quoted_role AS quotedRole,
+               quoted_content AS quotedContent
         FROM (
-            SELECT id, role, content, created_at
+            SELECT id, role, content, created_at,
+                   quoted_message_id, quoted_role, quoted_content
             FROM tutor_message
             WHERE conversation_id = #{conversationId}
             ORDER BY id DESC

@@ -89,4 +89,13 @@ public class AssessmentSubmissionController {
             @CurrentUser SessionPrincipal actor) {
         return ApiResponse.success(tutor.chat(submissionId, request, actor));
     }
+
+    /** 中止批改报告 AI 助教正在进行的一次生成，立即中断上游模型调用。 */
+    @PostMapping("/assessment-submissions/{submissionId}/tutor/cancel")
+    public ApiResponse<Map<String, Object>> cancelTutor(
+            @PathVariable long submissionId,
+            @RequestBody Map<String, Object> request,
+            @CurrentUser SessionPrincipal actor) {
+        return ApiResponse.success(tutor.cancel(submissionId, request, actor));
+    }
 }

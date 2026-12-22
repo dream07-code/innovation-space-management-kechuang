@@ -19,4 +19,7 @@ public interface SubmissionTutorService {
       *     仍返回 200，{@code available=false} 并附可展示的 {@code error}
       */
     Map<String, Object> chat(long submissionId, Map<String, Object> request, SessionPrincipal actor);
+
+    /** 中止批改报告助教正在进行的一次生成，立即中断上游请求并释放并发槽位。 */
+    Map<String, Object> cancel(long submissionId, Map<String, Object> request, SessionPrincipal actor);
 }

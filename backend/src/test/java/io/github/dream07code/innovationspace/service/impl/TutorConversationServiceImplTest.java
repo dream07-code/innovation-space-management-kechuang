@@ -233,6 +233,61 @@ class TutorConversationServiceImplTest {
         verify(problems, never()).get(anyLong(), any());
     }
 
+    @Test
+    void recallLastDeletesLastUserAndAssistantPairAndReturnsUserContent() {
+        var quotedUser =
+                new TutorMessage(10L, "user", "追问这一步", NOW, 8L, "assistant", "上一轮提示");
+        var assistant = new TutorMessage(11L, "assistant", "这一步看循环不变量", NOW);
+        when(repository.recentMessages(CONVERSATION_ID, 2)).thenReturn(List.of(quotedUser, assistant));
+
+        var result = service.recallLast(CONVERSATION_ID, ACTOR, key());
+
+        assertEquals(200, result.status());
+        verify(repository).deleteMessages(CONVERSATION_ID, List.of(10L, 11L));
+        verify(repository).touchConversation(eq(CONVERSATION_ID), any());
+        var data = result.body().data();
+        assertEquals(List.of("10", "11"), data.get("recalledMessageIds"));
+        assertEquals("追问这一步", data.get("recalledUserContent"));
+        @SuppressWarnings("unchecked")
+        var quoted = (Map<String, Object>) data.get("recalledQuotedMessage");
+        assertNotNull(quoted);
+        assertEquals("8", quoted.get("id"));
+        assertEquals("assistant", quoted.get("role"));
+        assertEquals("上一轮提示", quoted.get("content"));
+    }
+
+    @Test
+    void recallLastDeletesTrailingUnansweredUserMessage() {
+        var assistant = new TutorMessage(9L, "assistant", "前一次回答", NOW);
+        var trailingUser = new TutorMessage(10L, "user", "刚暂停的问题", NOW);
+        when(repository.recentMessages(CONVERSATION_ID, 2))
+                .thenReturn(List.of(assistant, trailingUser));
+
+        var result = service.recallLast(CONVERSATION_ID, ACTOR, key());
+
+        assertEquals(200, result.status());
+        verify(repository).deleteMessages(CONVERSATION_ID, List.of(10L));
+        assertEquals(List.of("10"), result.body().data().get("recalledMessageIds"));
+        assertEquals("刚暂停的问题", result.body().data().get("recalledUserContent"));
+    }
+
+    @Test
+    void recallLastRejectsEmptyConversationAndOtherMembers() {
+        when(repository.recentMessages(CONVERSATION_ID, 2)).thenReturn(List.of());
+        var emptyError =
+                assertThrows(
+                        ApiException.class, () -> service.recallLast(CONVERSATION_ID, ACTOR, key()));
+        assertEquals(409, emptyError.status());
+
+        when(repository.findConversation(CONVERSATION_ID))
+                .thenReturn(Optional.of(summary(CONVERSATION_ID, OTHER_MEMBER_ID)));
+        var otherError =
+                assertThrows(
+                        ApiException.class, () -> service.recallLast(CONVERSATION_ID, ACTOR, key()));
+        assertEquals(404, otherError.status());
+        verify(repository, never()).deleteMessages(anyLong(), any());
+    }
+
     private static String key() {
         return "6f1a7c1e-2b1a-4c3d-9f11-0a2b3c4d5e6f";
     }

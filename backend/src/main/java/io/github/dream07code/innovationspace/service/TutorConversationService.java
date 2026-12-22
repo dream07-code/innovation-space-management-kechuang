@@ -33,4 +33,8 @@ public interface TutorConversationService {
     /** 删除会话，消息级联删除。走幂等键。 */
     IdempotentResponse<Map<String, Object>> delete(
             long conversationId, SessionPrincipal actor, String key);
+
+    /** 撤回本会话最后一轮问答（成对删除 user + assistant，或单条未回复的尾部 user）。走幂等键。 */
+    IdempotentResponse<Map<String, Object>> recallLast(
+            long conversationId, SessionPrincipal actor, String key);
 }

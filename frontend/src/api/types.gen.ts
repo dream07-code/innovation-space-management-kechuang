@@ -2085,6 +2085,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tutor/chat/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 中止正在进行的一次助教生成
+         * @description 按 requestId 标记并立即中断进行中的上游模型调用，阻止落库助教回复；
+         *     若助教回复在取消竞态瞬间刚落库也会立即删除。无副作用，不要求 Idempotency-Key。
+         */
+        post: operations["cancelTutorChat"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tutor/conversations": {
         parameters: {
             query?: never;
@@ -2182,6 +2203,31 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/tutor/conversations/{conversationId}/recall-last": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @example 12 */
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 撤回本会话最后一轮问答
+         * @description 仅允许撤回当前会话最后一轮：成对删除尾部 user + assistant 消息；
+         *     若最后一条是暂停或 AI 不可用留下的单条 user 消息也允许撤回。
+         *     会话无消息时返回 409 INVALID_STATE；别人的会话返回 404。写操作需带 Idempotency-Key。
+         */
+        post: operations["recallLastTutorTurn"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/tutor/profile": {
         parameters: {
             query?: never;
@@ -2261,6 +2307,28 @@ export interface paths {
                 503: components["responses"]["Unavailable"];
             };
         };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/assessment-submissions/{submissionId}/tutor/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                submissionId: components["parameters"]["SubmissionId"];
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * 中止批改报告 AI 助教正在进行的一次生成
+         * @description 按 requestId 立即中断上游模型调用并释放并发槽位；不写库，不要求 Idempotency-Key。
+         */
+        post: operations["cancelSubmissionTutor"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3862,6 +3930,13 @@ export interface components {
             actualOutput?: string | null;
             expectedOutput?: string | null;
         };
+        TutorQuotedMessage: {
+            /** @description 被引用的原消息 id；原消息已被删除或未落库时为 null。 */
+            id?: string | null;
+            /** @enum {string} */
+            role: "user" | "assistant";
+            content: string;
+        };
         TutorChatRequest: {
             /** @description 本次问题；超过 1000 字符按 1000 截断。 */
             message: string;
@@ -3869,6 +3944,24 @@ export interface components {
             conversationId?: string | null;
             /** @description 仅当会话还没绑定题目时生效；非法 id 400，不可见题目 404。 */
             problemId?: string | null;
+            /** @description 引用本对话内的某条历史消息 id；必须配合 conversationId 使用，且必须属于该会话（否则 404）。 */
+            quotedMessageId?: string | null;
+            /** @description 前端生成的本次请求 id，用于配合 /api/v1/tutor/chat/cancel 中止生成。 */
+            requestId?: string | null;
+        };
+        TutorChatCancelRequest: {
+            requestId: string;
+        };
+        TutorChatCancelResponse: {
+            /** @enum {string} */
+            code: "OK";
+            /** @example Success */
+            message: string;
+            data: {
+                cancelled: boolean;
+                conversationId?: string | null;
+                userMessageId?: string | null;
+            };
         };
         TutorChatResponse: {
             /** @enum {string} */
@@ -3877,19 +3970,26 @@ export interface components {
             message: string;
             data: {
                 /** @description 本次对话所属会话 id；请求未带时为新建的会话。 */
-                conversationId: string;
+                conversationId: string | null;
                 /** @description 会话标题；新建时取第一句问题的前 30 个字。 */
-                conversationTitle?: string;
-                /** @description AI 是否给出回答；false 表示未配置或调用失败，此时 reply 为 null。 */
+                conversationTitle?: string | null;
+                /** @description 本次落库的用户消息 id。 */
+                userMessageId?: string | null;
+                /** @description 本次落库的助教回复消息 id；未回复或已暂停时为 null。 */
+                assistantMessageId?: string | null;
+                quotedMessage?: components["schemas"]["TutorQuotedMessage"] | null;
+                /** @description true 表示本次生成被学生主动暂停/中止，未落库助教回复。 */
+                cancelled?: boolean;
+                /** @description AI 是否给出回答；false 表示未配置、调用失败或已暂停，此时 reply 为 null。 */
                 available: boolean;
                 /** @description 助教回答的纯文本，可能包含分段与短代码块。 */
                 reply?: string | null;
                 /** @description 实际调用的模型名，便于核对是否走了真实模型。 */
                 model?: string | null;
-                /** @example v1 */
+                /** @example v3 */
                 promptVersion: string;
                 generatedAt: string;
-                /** @description available=false 时可直接展示给学生的原因。 */
+                /** @description available=false 且非主动取消时可直接展示给学生的原因。 */
                 error?: string | null;
             };
         };
@@ -3909,7 +4009,20 @@ export interface components {
             /** @enum {string} */
             role: "user" | "assistant";
             content: string;
+            quotedMessage?: components["schemas"]["TutorQuotedMessage"] | null;
             createdAt: string;
+        };
+        TutorRecallLastResponse: {
+            /** @enum {string} */
+            code: "OK";
+            /** @example Success */
+            message: string;
+            data: {
+                conversationId: string;
+                recalledMessageIds: string[];
+                recalledUserContent?: string | null;
+                recalledQuotedMessage?: components["schemas"]["TutorQuotedMessage"] | null;
+            };
         };
         CreateTutorConversationRequest: {
             /** @description 可空；为空时用关联题目标题，仍为空则用「新对话」。 */
@@ -4007,11 +4120,31 @@ export interface components {
                 recommendations: components["schemas"]["TutorRecommendation"][];
             };
         };
+        SubmissionTutorQuotedMessage: {
+            /** @enum {string} */
+            role: "user" | "assistant";
+            content: string;
+        };
         SubmissionTutorRequest: {
             /** @description 本次问题；超过 1000 字符按 1000 截断。 */
             message: string;
             /** @description 历史对话，按时间顺序；只取最后 12 条，非法角色会被丢弃。 */
             history?: components["schemas"]["SubmissionTutorTurn"][];
+            quotedMessage?: components["schemas"]["SubmissionTutorQuotedMessage"] | null;
+            /** @description 前端生成的本次请求 id，用于配合 /tutor/cancel 中止生成。 */
+            requestId?: string | null;
+        };
+        SubmissionTutorCancelRequest: {
+            requestId: string;
+        };
+        SubmissionTutorCancelResponse: {
+            /** @enum {string} */
+            code: "OK";
+            /** @example Success */
+            message: string;
+            data: {
+                cancelled: boolean;
+            };
         };
         SubmissionTutorTurn: {
             /** @enum {string} */
@@ -4024,16 +4157,18 @@ export interface components {
             /** @example Success */
             message: string;
             data: {
-                /** @description AI 是否给出回答；false 表示未配置或调用失败，此时 reply 为 null。 */
+                /** @description AI 是否给出回答；false 表示未配置、调用失败或已暂停，此时 reply 为 null。 */
                 available: boolean;
+                /** @description true 表示本次生成被主动暂停/中止。 */
+                cancelled?: boolean;
                 /** @description 助教回答的纯文本，可能包含分段。 */
                 reply?: string | null;
                 /** @description 实际调用的模型名，便于核对是否走了真实模型。 */
                 model?: string | null;
-                /** @example v1 */
+                /** @example v2 */
                 promptVersion: string;
                 generatedAt: string;
-                /** @description available=false 时可直接展示给学生的原因。 */
+                /** @description available=false 且非主动取消时可直接展示给学生的原因。 */
                 error?: string | null;
             };
         };
@@ -8449,6 +8584,35 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    cancelTutorChat: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TutorChatCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理取消。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TutorChatCancelResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     listTutorConversations: {
         parameters: {
             query?: {
@@ -8609,6 +8773,40 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    recallLastTutorTurn: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description UUID；同一用户+方法+路径+key 的成功结果保留24小时，同 key 不同请求体409。 */
+                "Idempotency-Key": components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @example 12 */
+                conversationId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已撤回最后一轮，并返回被撤回的用户提问内容便于回填输入框。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TutorRecallLastResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            429: components["responses"]["TooManyRequests"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
     getTutorLearningProfile: {
         parameters: {
             query?: never;
@@ -8629,6 +8827,38 @@ export interface operations {
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    cancelSubmissionTutor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                submissionId: components["parameters"]["SubmissionId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SubmissionTutorCancelRequest"];
+            };
+        };
+        responses: {
+            /** @description 已受理取消。 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SubmissionTutorCancelResponse"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["Unavailable"];
         };

@@ -17,11 +17,26 @@ public interface TutorChatAi {
 
     Reply chat(ChatInput input);
 
-    /** 一次提问所需的材料：选中的题目（可为空）、历史对话与本次问题。 */
-    record ChatInput(Problem problem, List<Turn> history, String message) {
+    /** 一次提问所需的材料：选中的题目（可为空）、历史对话、本次问题与可选的引用历史消息。 */
+    record ChatInput(
+            Problem problem, List<Turn> history, String message, QuotedMessage quotedMessage) {
+
+        public ChatInput(Problem problem, List<Turn> history, String message) {
+            this(problem, history, message, null);
+        }
 
         public ChatInput {
             history = history == null ? List.of() : List.copyOf(history);
+        }
+    }
+
+    /** 学生显式引用的本对话历史消息（user / assistant）。 */
+    record QuotedMessage(String role, String content) {
+
+        public QuotedMessage {
+            if (!"user".equals(role) && !"assistant".equals(role))
+                throw new IllegalArgumentException("quoted role must be user or assistant");
+            content = content == null ? "" : content;
         }
     }
 
@@ -64,6 +79,17 @@ public interface TutorChatAi {
         }
 
         public Unavailable(String message) {
+            super(message);
+        }
+    }
+
+    /** 本次生成被学生主动暂停/中止，属于预期取消，不按系统故障处理。 */
+    class Cancelled extends RuntimeException {
+        public Cancelled(String message, Throwable cause) {
+            super(message, cause);
+        }
+
+        public Cancelled(String message) {
             super(message);
         }
     }

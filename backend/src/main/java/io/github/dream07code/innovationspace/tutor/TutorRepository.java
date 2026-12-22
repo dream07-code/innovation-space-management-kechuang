@@ -31,6 +31,24 @@ public interface TutorRepository {
 
     long appendMessage(long conversationId, String role, String content, Instant now);
 
+    /** 追加带引用快照的消息；quotedMessageId / quotedRole / quotedContent 可同时为空。 */
+    default long appendMessage(
+            long conversationId,
+            String role,
+            String content,
+            Long quotedMessageId,
+            String quotedRole,
+            String quotedContent,
+            Instant now) {
+        return appendMessage(conversationId, role, content, now);
+    }
+
+    /** 按会话和消息 id 精准查一条消息，用于引用校验（防止跨会话引用）。 */
+    Optional<TutorMessage> findMessage(long conversationId, long messageId);
+
+    /** 删除会话内指定 id 的消息（用于撤回最后一轮或取消竞态回滚）。 */
+    void deleteMessages(long conversationId, List<Long> messageIds);
+
     /** 最近的 limit 条消息，按时间正序返回，便于直接拼进提示词。 */
     List<TutorMessage> recentMessages(long conversationId, int limit);
 

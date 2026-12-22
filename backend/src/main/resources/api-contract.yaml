@@ -3930,6 +3930,43 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /api/v1/tutor/chat/cancel:
+    post:
+      tags:
+      - AI 助教
+      operationId: cancelTutorChat
+      summary: 中止正在进行的一次助教生成
+      description: |
+        按 requestId 标记并立即中断进行中的上游模型调用，阻止落库助教回复；
+        若助教回复在取消竞态瞬间刚落库也会立即删除。无副作用，不要求 Idempotency-Key。
+      x-implementation-status: implemented
+      x-roles:
+      - DIRECTION_LEADER
+      - STUDENT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TutorChatCancelRequest'
+      responses:
+        '200':
+          description: 已受理取消。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TutorChatCancelResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   /api/v1/tutor/conversations:
     get:
       tags:
@@ -4155,6 +4192,54 @@ paths:
         '503':
           $ref: '#/components/responses/Unavailable'
 
+  /api/v1/tutor/conversations/{conversationId}/recall-last:
+    parameters:
+    - name: conversationId
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: ^[1-9][0-9]{0,18}$
+      example: '12'
+    post:
+      tags:
+      - AI 助教
+      operationId: recallLastTutorTurn
+      summary: 撤回本会话最后一轮问答
+      description: |
+        仅允许撤回当前会话最后一轮：成对删除尾部 user + assistant 消息；
+        若最后一条是暂停或 AI 不可用留下的单条 user 消息也允许撤回。
+        会话无消息时返回 409 INVALID_STATE；别人的会话返回 404。写操作需带 Idempotency-Key。
+      x-implementation-status: implemented
+      x-roles:
+      - DIRECTION_LEADER
+      - STUDENT
+      parameters:
+      - $ref: '#/components/parameters/IdempotencyKey'
+      responses:
+        '200':
+          description: 已撤回最后一轮，并返回被撤回的用户提问内容便于回填输入框。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TutorRecallLastResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
   /api/v1/tutor/profile:
     get:
       tags:
@@ -4233,6 +4318,46 @@ paths:
           $ref: '#/components/responses/Conflict'
         '429':
           $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalError'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /api/v1/assessment-submissions/{submissionId}/tutor/cancel:
+    parameters:
+    - $ref: '#/components/parameters/SubmissionId'
+    post:
+      tags:
+      - OJ提交
+      operationId: cancelSubmissionTutor
+      summary: 中止批改报告 AI 助教正在进行的一次生成
+      description: 按 requestId 立即中断上游模型调用并释放并发槽位；不写库，不要求 Idempotency-Key。
+      x-implementation-status: implemented
+      x-roles:
+      - COLLEGE_ADMIN
+      - DIRECTION_LEADER
+      - STUDENT
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmissionTutorCancelRequest'
+      responses:
+        '200':
+          description: 已受理取消。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmissionTutorCancelResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -6793,6 +6918,21 @@ components:
         actualOutput: {type: string, nullable: true, maxLength: 2000}
         expectedOutput: {type: string, nullable: true, maxLength: 2000}
       additionalProperties: false
+    TutorQuotedMessage:
+      type: object
+      required: [role, content]
+      properties:
+        id:
+          type: string
+          nullable: true
+          description: 被引用的原消息 id；原消息已被删除或未落库时为 null。
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+          maxLength: 500
+      additionalProperties: false
     TutorChatRequest:
       type: object
       required: [message]
@@ -6812,6 +6952,40 @@ components:
           nullable: true
           description: 仅当会话还没绑定题目时生效；非法 id 400，不可见题目 404。
           pattern: ^[1-9][0-9]{0,18}$
+        quotedMessageId:
+          type: string
+          nullable: true
+          description: 引用本对话内的某条历史消息 id；必须配合 conversationId 使用，且必须属于该会话（否则 404）。
+          pattern: ^[1-9][0-9]{0,18}$
+        requestId:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 前端生成的本次请求 id，用于配合 /api/v1/tutor/chat/cancel 中止生成。
+      additionalProperties: false
+    TutorChatCancelRequest:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          type: string
+          minLength: 1
+          maxLength: 64
+      additionalProperties: false
+    TutorChatCancelResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string, example: Success}
+        data:
+          type: object
+          required: [cancelled]
+          properties:
+            cancelled: {type: boolean}
+            conversationId: {type: string, nullable: true}
+            userMessageId: {type: string, nullable: true}
+          additionalProperties: false
       additionalProperties: false
     TutorChatResponse:
       type: object
@@ -6825,13 +6999,30 @@ components:
           properties:
             conversationId:
               type: string
+              nullable: true
               description: 本次对话所属会话 id；请求未带时为新建的会话。
             conversationTitle:
               type: string
+              nullable: true
               description: 会话标题；新建时取第一句问题的前 30 个字。
+            userMessageId:
+              type: string
+              nullable: true
+              description: 本次落库的用户消息 id。
+            assistantMessageId:
+              type: string
+              nullable: true
+              description: 本次落库的助教回复消息 id；未回复或已暂停时为 null。
+            quotedMessage:
+              allOf:
+              - $ref: '#/components/schemas/TutorQuotedMessage'
+              nullable: true
+            cancelled:
+              type: boolean
+              description: true 表示本次生成被学生主动暂停/中止，未落库助教回复。
             available:
               type: boolean
-              description: AI 是否给出回答；false 表示未配置或调用失败，此时 reply 为 null。
+              description: AI 是否给出回答；false 表示未配置、调用失败或已暂停，此时 reply 为 null。
             reply:
               type: string
               nullable: true
@@ -6840,12 +7031,12 @@ components:
               type: string
               nullable: true
               description: 实际调用的模型名，便于核对是否走了真实模型。
-            promptVersion: {type: string, example: v1}
+            promptVersion: {type: string, example: v3}
             generatedAt: {type: string}
             error:
               type: string
               nullable: true
-              description: available=false 时可直接展示给学生的原因。
+              description: available=false 且非主动取消时可直接展示给学生的原因。
           additionalProperties: false
       additionalProperties: false
     TutorConversation:
@@ -6870,7 +7061,34 @@ components:
         id: {type: string}
         role: {type: string, enum: [user, assistant]}
         content: {type: string, maxLength: 8000}
+        quotedMessage:
+          allOf:
+          - $ref: '#/components/schemas/TutorQuotedMessage'
+          nullable: true
         createdAt: {type: string}
+      additionalProperties: false
+    TutorRecallLastResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string, example: Success}
+        data:
+          type: object
+          required: [conversationId, recalledMessageIds]
+          properties:
+            conversationId: {type: string}
+            recalledMessageIds:
+              type: array
+              items: {type: string}
+            recalledUserContent:
+              type: string
+              nullable: true
+            recalledQuotedMessage:
+              allOf:
+              - $ref: '#/components/schemas/TutorQuotedMessage'
+              nullable: true
+          additionalProperties: false
       additionalProperties: false
     CreateTutorConversationRequest:
       type: object
@@ -7024,6 +7242,18 @@ components:
               type: array
               items: {$ref: '#/components/schemas/TutorRecommendation'}
           additionalProperties: false
+    SubmissionTutorQuotedMessage:
+      type: object
+      required: [role, content]
+      properties:
+        role:
+          type: string
+          enum: [user, assistant]
+        content:
+          type: string
+          minLength: 1
+          maxLength: 1000
+      additionalProperties: false
     SubmissionTutorRequest:
       type: object
       required: [message]
@@ -7039,6 +7269,37 @@ components:
           maxItems: 40
           items:
             $ref: '#/components/schemas/SubmissionTutorTurn'
+        quotedMessage:
+          allOf:
+          - $ref: '#/components/schemas/SubmissionTutorQuotedMessage'
+          nullable: true
+        requestId:
+          type: string
+          nullable: true
+          maxLength: 64
+          description: 前端生成的本次请求 id，用于配合 /tutor/cancel 中止生成。
+      additionalProperties: false
+    SubmissionTutorCancelRequest:
+      type: object
+      required: [requestId]
+      properties:
+        requestId:
+          type: string
+          minLength: 1
+          maxLength: 64
+      additionalProperties: false
+    SubmissionTutorCancelResponse:
+      type: object
+      required: [code, message, data]
+      properties:
+        code: {type: string, enum: [OK]}
+        message: {type: string, example: Success}
+        data:
+          type: object
+          required: [cancelled]
+          properties:
+            cancelled: {type: boolean}
+          additionalProperties: false
       additionalProperties: false
     SubmissionTutorTurn:
       type: object
@@ -7063,7 +7324,10 @@ components:
           properties:
             available:
               type: boolean
-              description: AI 是否给出回答；false 表示未配置或调用失败，此时 reply 为 null。
+              description: AI 是否给出回答；false 表示未配置、调用失败或已暂停，此时 reply 为 null。
+            cancelled:
+              type: boolean
+              description: true 表示本次生成被主动暂停/中止。
             reply:
               type: string
               nullable: true
@@ -7072,12 +7336,12 @@ components:
               type: string
               nullable: true
               description: 实际调用的模型名，便于核对是否走了真实模型。
-            promptVersion: {type: string, example: v1}
+            promptVersion: {type: string, example: v2}
             generatedAt: {type: string}
             error:
               type: string
               nullable: true
-              description: available=false 时可直接展示给学生的原因。
+              description: available=false 且非主动取消时可直接展示给学生的原因。
           additionalProperties: false
       additionalProperties: false
     SubmissionReportResponse:
