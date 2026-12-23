@@ -177,6 +177,6 @@ FRONTEND_CONTEXT=/path/to/frontend/checkout ./deploy/smoke.sh
 | 账号 | 管理员/负责人/学生私密交付和首次改密流程确认 |
 | 积分规则 | `READY` 模式及 1–3 分解释由学院书面确认 |
 | AI | 厂商、模型、Key、数据发送与保存策略确认 |
-| OJ | Judge0 隔离部署、测试数据和 GPL 合规确认 |
+| OJ | Judge0 隔离部署、测试数据和 GPL-3.0 合规确认 |
 | 网络 | HTTPS、域名、防火墙、监控告警和日志保留确认 |
 | 回滚 | 上一版本镜像、数据库迁移回退/前滚方案已演练 |

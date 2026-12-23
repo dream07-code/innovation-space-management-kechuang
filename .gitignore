@@ -30,6 +30,13 @@ backups/
 
 # Local AI workspace (not part of the product)
 .workbuddy-ai/
+.workbuddy/
+
+# Local demo recording & generated report outputs
+output/
+tools/national-demo/
+tools/demo-video/
+tools/demo-scout/
 
 # Editor and operating system files
 .idea/

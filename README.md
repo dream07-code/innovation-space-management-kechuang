@@ -117,7 +117,7 @@
 | 后端 | Java 21、Spring Boot 4.1.1、MyBatis-Plus 3.5.17、Flyway 受控迁移（当前 V22） |
 | 数据库 | MySQL 8.0 |
 | 前端 | Vue 3.5、Vite、TypeScript、Element Plus、Pinia |
-| 判题 | 自建 Judge0 1.13.1（AGPL，源码未改，隔离容器 + PostgreSQL + Redis，支持多路并行扩展） |
+| 判题 | 自建 Judge0 1.13.1（GPL-3.0，源码未改，隔离容器 + PostgreSQL + Redis，支持多路并行扩展） |
 | AI 能力 | openai-compatible 接口（兼容自定义鉴权头如 `api-key`，部署使用 Mimo `mimo-v2.6-flash`） |
 | 附件存储 | 优先本地卷 `/uploads` 同源回显，留空时兼容回退腾讯云 COS |
 | 部署 | Docker Compose + Nginx 同源（SPA、`/api` 反代、`/api/v1/ai-generate-problem` 独立 240s 超时、健康检查） |
@@ -196,10 +196,12 @@ Judge0 独立部署栈见 [`deploy/judge0/README.md`](deploy/judge0/README.md)�
 ### 5. 跑测试
 
 ```bash
-cd backend && ./mvnw test        # 后端单元测试，不需要 Docker
+cd backend && ./mvnw test        # 后端单元测试，不需要 Docker（请在 Linux/WSL 环境复跑）
 cd backend && ./mvnw verify      # 后端单元测试 + Testcontainers MySQL 集成测试（需要 Docker）
 cd frontend && pnpm test         # 前端单元测试（Vitest）
 ```
+
+> 说明：后端单元测试请在 **Linux / WSL** 环境复跑；Windows 本机缺少 `python` / `which` 命令会导致本机工具链相关判题测试失败。
 
 ## 目录结构
 
@@ -218,6 +220,7 @@ docs/               需求、API 契约、OJ 函数式判题说明、设计与�
 - [OJ 函数式判题说明](docs/oj-function-mode.md)
 - [后端说明：环境变量、迁移、迁移后验证](backend/README.md)
 - [生产部署说明](deploy/README.md)
+- [第三方开源组件说明（Judge0 GPL-3.0）](THIRD_PARTY_NOTICES.md)
 - [题库工具说明](tools/oj-bank/README.md)
 
 ## 数据与仓库安全
