@@ -13,7 +13,7 @@
 | 项目 | 内容 |
 | --- | --- |
 | 团队名称 | unique |
-| 赛事 | 2026 第九届传智杯 AI Web 网页开发挑战赛 |
+| 赛事 | 2026 第九届传智杯 AI Web 网页开发挑战赛（省赛三等奖晋级国赛） |
 | 主选方向 | 5 号 AI 教育与学习平台 |
 | 兼及方向 | 1 号 AI Agent、7 号 AI 代码开发辅助 |
 
@@ -43,8 +43,8 @@
 - 接入自建 **Judge0**，代码在隔离沙箱里真实编译执行，不是返回写死的答案。
 - 支持 Java、Python、C++、JavaScript、Go、Rust 六种语言，适配器按语言 ID 提交。
 - 函数式判题：学生只填函数体，服务端套 harness 生成完整程序，语法细节不干扰考核重点。
-- 判题走服务端有界并发队列，单次提交按测试点逐个执行并汇总通过率、耗时、内存。
-- 适配 cgroup v2 主机：Judge0 在缺少 cgroup v1 的环境下会返回内部错误，这里提供 rlimit 逐进程限制模式，已在真实环境用 Python 样例验证到 `Accepted`。
+- 判题走服务端有界并发队列（2 线程 + 256 等待位），配合启动及每秒周期扫描（`AssessmentJudgeScheduler`）自动恢复库中 `RECEIVED` / `JUDGING` 提交，队列满不误标失败、进程重启不丢任务；单次提交按测试点逐个执行并汇总通过率、耗时、内存；正式考核提交每人每场每分钟限 10 次。
+- 适配 cgroup v2 主机：Judge0 在缺少 cgroup v1 的环境下会返回内部错误，这里提供 rlimit 逐进程限制模式，仅在 `seeds.rb` 中为适配 rlimit 收紧 JVM 预留；部署时支持按机器资源多路并行扩展（`scale workers`），`deploy/docker-compose.yml` 固定接入 `judge0-link` 外部网络。
 
 ### 2. AI 评分：给分，也给依据
 
@@ -70,10 +70,14 @@
 - 全部批完才允许发布；发布后学生端才看得到成绩，未参加的考核不显示 0 分。
 - 成绩可折算为积分进入流水，但不影响日报周报的积分口径（OJ 结果不写 `point_ledger`）。
 
-### 5. AI 助教：会记上下文的学科助教
+### 5. AI 助教：会记上下文、可控交互的学科助教
 
-- 独立入口 `/tutor`，不绑定某次提交也能问知识点：左侧是自己的会话列表，右侧对话，可关联一道题让回答结合题面。
+- 双入口共用模型通道与防注入规则：独立入口 `/tutor` 可不绑定提交直接问知识点（可关联一道题结合题面）；考核批改报告与提交详情页的「问 AI 助教」抽屉由后端按提交 ID 从库取题面、代码与判题结果，前端伪造上下文无效。
 - 会话与消息落库（`tutor_conversation` / `tutor_message`）：新建、重命名、删除，历史由服务端按会话取最近 12 条进提示词，前端不再上传 history，也没有「换台电脑就丢对话」的 localStorage 副本。
+- **暂停生成**：独立页（`POST /api/v1/tutor/chat/cancel`）与提交追问抽屉（`POST /api/v1/assessment-submissions/{id}/tutor/cancel`）均支持等待期中止请求并调用取消接口；后端 `TutorCancellationRegistry` 按 `userId + requestId` 立即中断上游模型调用线程、释放并发槽位，并保证取消后不落库助教回复（竞态落库即时回滚删除）。
+- **撤回最后一轮**：`POST /api/v1/tutor/conversations/{id}/recall-last`（幂等）成对删除本对话最后一轮提问与回复，并把原提问（含引用）回填到输入框便于改写重发。
+- **引用本对话历史消息（V22 迁移）**：`tutor_message` 保存 `quoted_message_id`（外键 `ON DELETE SET NULL`）、`quoted_role` 与 `quoted_content`（500 字摘要快照）；发送时传入 `quotedMessageId` 可在气泡内渲染引用块并引导模型优先围绕引用作答，引用内容同样按不可信数据防注入（提示词 v2）。
+- **安全 Markdown 渲染**：助教回复通过纯 AST 组件渲染加粗、斜体、标题、列表、行内代码与围栏代码块，全程不使用 `v-html`，防 XSS。
 - 权限只有一条：会话归属本人。访问别人的会话 id 与不存在同样返回 404，避免用 id 探测同学开了什么话题。
 - AI 未配置或调用失败时仍返回 200、`available=false` 并给出原因，不生成占位回答；学生这一问照样落库，刷新后不会凭空消失。
 
@@ -84,13 +88,19 @@
 - 没有任何做题记录时返回 `hasData=false`、全零与空数组，并清掉旧快照——不拿 0% 通过率加空推荐冒充画像。推荐理由里的数字全部来自真实提交，不含模型生成的判断。
 - 练习记录与考核提交按「本人 + 题目」合并进画像：练习单独计 `practiceCount`，不混进正式提交数，也不参与成绩均分；推荐练习只推该学生可见的题（公共题或本人 AI 专属题）。
 
-### 7. 学习过程与反馈
+### 7. AI 出题、力扣 Top 100 题单与错题本
 
-- 日报 / 周报：草稿、合并保存、提交、版本留存，支持笔记图片（腾讯云 COS）。
+- **AI 出题（V19，`POST /api/v1/ai-generate-problem`）**：学生指定知识点与难度，模型生成题干、样例、参考解与测试点；服务端拿参考解把全部测试点真跑一遍，全过才入库，失败则把原因回喂模型重试一次，两次不过直接报错。每人每 10 分钟限 6 道，生成中可取消且不落库；前端超时放宽至 180 秒，nginx 仅为 `/api/v1/ai-generate-problem` 单独放宽代理读写超时至 240 秒（其余 `/api/` 保持 60 秒）。
+- **力扣 Top 100 题单（`/oj/top100`）**：内置 100 道经典题对照，已收录直接进入做题，未收录一键按题目知识点与难度预填 AI 出题。
+- **错题本（`/oj/mistakes`）**：合并正式考核与题库练习按题目聚合最近一次判题结果，最近一次未通过自动归集；AI 错因一句话按行懒加载，「重做」跳回做题页并带回上次代码。
+
+### 8. 学习过程与反馈
+
+- 日报 / 周报：草稿、合并保存、提交、版本留存，支持笔记图片（优先本地站内 `/uploads` 同源回显，支持回退腾讯云 COS）。
 - 积分流水与排行榜：总榜、方向榜、个人排名；负责人不计入学生榜。
 - 14 个完整自然日未交日报自动移出，管理员可恢复并开始新的观察期。
 
-### 8. 管理与支撑（底座功能）
+### 9. 管理与支撑（底座功能）
 
 平台先是一套能长期跑在学校的系统，才有教学数据可用，因此包含完整的管理与权限能力：
 
@@ -104,13 +114,13 @@
 
 | 层 | 选型 |
 | --- | --- |
-| 后端 | Java 21、Spring Boot 4.1.1、MyBatis-Plus 3.5.17、Flyway 受控迁移 |
+| 后端 | Java 21、Spring Boot 4.1.1、MyBatis-Plus 3.5.17、Flyway 受控迁移（当前 V22） |
 | 数据库 | MySQL 8.0 |
 | 前端 | Vue 3.5、Vite、TypeScript、Element Plus、Pinia |
-| 判题 | 自建 Judge0 1.13.1（隔离容器 + PostgreSQL + Redis） |
-| AI 评分 | openai-compatible 接口（部署使用 Mimo `mimo-v2.6-flash`） |
-| 对象存储 | 腾讯云 COS（笔记图片） |
-| 部署 | Docker Compose + Nginx 同源（SPA、`/api` 反代、健康检查） |
+| 判题 | 自建 Judge0 1.13.1（AGPL，源码未改，隔离容器 + PostgreSQL + Redis，支持多路并行扩展） |
+| AI 能力 | openai-compatible 接口（兼容自定义鉴权头如 `api-key`，部署使用 Mimo `mimo-v2.6-flash`） |
+| 附件存储 | 优先本地卷 `/uploads` 同源回显，留空时兼容回退腾讯云 COS |
+| 部署 | Docker Compose + Nginx 同源（SPA、`/api` 反代、`/api/v1/ai-generate-problem` 独立 240s 超时、健康检查） |
 
 安全约束写在实现里，而不是文档里：**没有默认管理员、没有默认密码、没有提交进仓库的密钥**。数据库密码、Judge0 Token、AI Key、COS 凭据一律从环境变量注入，缺失时应用启动失败或功能关闭，不会降级成假数据。
 
@@ -173,7 +183,7 @@ export OJ_BASE_URL=http://127.0.0.1:2358
 export OJ_API_TOKEN='<Judge0 Token>'
 export OJ_RLIMIT_FALLBACK=true      # cgroup v2 主机必须打开
 
-# AI 评分：openai-compatible 接口
+# AI 能力：openai-compatible 接口（非 Bearer 鉴权可额外设置 AI_AUTH_HEADER=api-key、AI_AUTH_SCHEME=）
 export AI_SCORING_ENABLED=true
 export AI_PROVIDER=openai-compatible
 export AI_BASE_URL='<兼容端点，必须 HTTPS>'
@@ -186,8 +196,9 @@ Judge0 独立部署栈见 [`deploy/judge0/README.md`](deploy/judge0/README.md)�
 ### 5. 跑测试
 
 ```bash
-cd backend && ./mvnw test        # 单元测试，不需要 Docker
-cd frontend && pnpm test         # 前端单测
+cd backend && ./mvnw test        # 后端单元测试，不需要 Docker
+cd backend && ./mvnw verify      # 后端单元测试 + Testcontainers MySQL 集成测试（需要 Docker）
+cd frontend && pnpm test         # 前端单元测试（Vitest）
 ```
 
 ## 目录结构
